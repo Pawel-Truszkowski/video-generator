@@ -139,6 +139,41 @@ def _assert_valid_image_indexes(scenes: list[dict], image_count: int) -> None:
             raise HTTPException(400, f"Nieprawidłowy indeks zdjęcia: {s['image_index']}")
 
 
+def _assert_valid_end_frames(
+    scenes: list[dict], image_count: int, model: str, first_idx: int = 0
+) -> None:
+    """A scene's end frame must be an uploaded image, on a model that takes one.
+
+    Refused rather than dropped for a model without support (decision in
+    roadmap 5.4): silently rendering without the end frame is exactly the
+    "random red dress" this feature exists to fix, and the user would pay for it.
+    """
+    for i, s in enumerate(scenes, start=first_idx):
+        end = s.get("end_image_index")
+        if end is None:
+            continue
+        if not settings.supports_end_frame(model):
+            raise HTTPException(
+                400,
+                f"Model {model} nie obsługuje klatki końcowej (scena {i + 1}). "
+                "Usuń klatkę końcową albo wybierz inny model.",
+            )
+        if end < 0 or end >= image_count:
+            raise HTTPException(400, f"Nieprawidłowy indeks klatki końcowej: {end}")
+
+
+@router.get("/models")
+async def list_models():
+    """What the UI may offer per model. Derived from config, never copied into
+    app.js — a second copy of the price table drifted in 0.6.0."""
+    return {
+        "models": {
+            m: {"end_frame": settings.supports_end_frame(m)}
+            for m in settings.model_costs
+        }
+    }
+
+
 def _assert_valid_model(model: str) -> None:
     """Refuse a model with no price. See job_state.cost_per_second()."""
     if model not in settings.model_costs:
@@ -201,6 +236,7 @@ class SceneItem(BaseModel):
     sub_prompt: str
     duration_s: int
     chain_from_prev: bool = False
+    end_image_index: int | None = None
 
     @field_validator("duration_s")
     @classmethod
@@ -236,6 +272,7 @@ async def sync_scenes(
     scenes = [s.model_dump() for s in body.scenes]
 
     _assert_valid_image_indexes(scenes, len(state["image_paths"]))
+    _assert_valid_end_frames(scenes, len(state["image_paths"]), state["model"])
 
     await job_state.save_scenes(job_id, scenes)
 
@@ -304,6 +341,7 @@ async def create_job(
         if not manual_scenes:
             raise HTTPException(400, "Plan musi mieć co najmniej jedną scenę")
         _assert_valid_image_indexes(manual_scenes, len(images))
+        _assert_valid_end_frames(manual_scenes, len(images), model)
         _assert_valid_manual_scenes(manual_scenes)
     elif not prompt:
         raise HTTPException(400, "Opis filmu jest wymagany dla plannera AI")
@@ -452,9 +490,11 @@ async def update_scene(
     sub_prompt: str = Form(...),
     duration_s: int = Form(...),
     image_index: int = Form(...),
+    # Omitted by the client to clear it: an empty form field is not a None.
+    end_image_index: int | None = Form(None),
     job: aiosqlite.Row = Depends(get_owned_job),
 ):
-    """Allow user to edit a scene's sub_prompt, duration or source image."""
+    """Allow user to edit a scene's sub_prompt, duration, source or end image."""
     state = await job_state.load_state(job_id)
     if state is None or not state["scenes"]:
         raise HTTPException(400, "Brak planu dla tego joba")
@@ -474,10 +514,16 @@ async def update_scene(
     state["scenes"][idx]["sub_prompt"] = sub_prompt
     state["scenes"][idx]["duration_s"] = duration_s
     state["scenes"][idx]["image_index"] = image_index
+    state["scenes"][idx]["end_image_index"] = end_image_index
+    _assert_valid_end_frames(
+        [state["scenes"][idx]], len(state["image_paths"]), state["model"], first_idx=idx
+    )
 
     # Targeted UPDATE, not save_scenes: rewriting the whole list would reset
     # every scene's status/clip_path for a one-field edit.
-    await job_state.update_scene_fields(job_id, idx, sub_prompt, duration_s, image_index)
+    await job_state.update_scene_fields(
+        job_id, idx, sub_prompt, duration_s, image_index, end_image_index
+    )
 
     est_cost = job_state.recalc_cost(state["model"], state["scenes"])
     await job_state.set_job_cost(job_id, est_cost)

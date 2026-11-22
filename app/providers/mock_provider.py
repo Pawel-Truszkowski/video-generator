@@ -36,21 +36,43 @@ class MockProvider:
         aspect_ratio: str,
         model: str,
         out_path: str,
+        end_image_path: str | None = None,
     ) -> str:
         # Use the input image as background, overlay with prompt text
         short_prompt = _escape_drawtext(prompt[:60])
+        w, h = settings.output_width, settings.output_height
+        fit = (
+            f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+            f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={settings.output_fps}"
+        )
+        caption = (
+            f"drawtext=text='{short_prompt}':fontsize=24:fontcolor=white:"
+            f"x=(w-text_w)/2:y=h-60:box=1:boxcolor=black@0.6:boxborderw=8"
+        )
+
+        if end_image_path is None:
+            inputs = ["-loop", "1", "-t", str(duration_s), "-i", image_path]
+            graph = f"[0:v]{fit},{caption}[v]"
+        else:
+            # Start image fading into the end image, so a free mock run shows
+            # that the end frame reached the provider -- and that the last frame
+            # a chained next scene extracts really is that image. The fade ends
+            # 1s before the clip does, leaving the end image on screen intact.
+            fade = max(duration_s - 2, 1)
+            inputs = [
+                "-loop", "1", "-t", str(duration_s), "-i", image_path,
+                "-loop", "1", "-t", str(duration_s), "-i", end_image_path,
+            ]
+            graph = (
+                f"[0:v]{fit}[a];[1:v]{fit}[b];"
+                f"[a][b]xfade=transition=fade:duration={fade}:offset=1,"
+                f"trim=duration={duration_s},{caption}[v]"
+            )
+
         cmd = [
-            "ffmpeg", "-y",
-            "-loop", "1", "-i", image_path,
-            "-t", str(duration_s),
-            "-vf", (
-                f"scale={settings.output_width}:{settings.output_height}:force_original_aspect_ratio=decrease,"
-                f"pad={settings.output_width}:{settings.output_height}:(ow-iw)/2:(oh-ih)/2:black,"
-                f"drawtext=text='{short_prompt}':fontsize=24:fontcolor=white:"
-                f"x=(w-text_w)/2:y=h-60:box=1:boxcolor=black@0.6:boxborderw=8"
-            ),
+            "ffmpeg", "-y", *inputs,
+            "-filter_complex", graph, "-map", "[v]",
             "-c:v", "libx264", "-pix_fmt", "yuv420p",
-            "-r", str(settings.output_fps),
             "-an", out_path,
         ]
 

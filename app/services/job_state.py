@@ -186,14 +186,15 @@ async def load_state(job_id: str) -> dict | None:
         return None
 
     cur = await db.execute(
-        "SELECT idx, image_index, sub_prompt, duration_s, chain_from_prev, status, "
-        "       clip_path, error "
+        "SELECT idx, image_index, end_image_index, sub_prompt, duration_s, "
+        "       chain_from_prev, status, clip_path, error "
         "  FROM scenes WHERE job_id = ? ORDER BY idx",
         (job_id,),
     )
     scenes = [
         {
             "image_index": r["image_index"],
+            "end_image_index": r["end_image_index"],
             "sub_prompt": r["sub_prompt"],
             "duration_s": r["duration_s"],
             "chain_from_prev": bool(r["chain_from_prev"]),
@@ -238,13 +239,14 @@ async def save_scenes(job_id: str, scenes: list[dict]) -> None:
     await db.execute("DELETE FROM scenes WHERE job_id = ?", (job_id,))
     for i, s in enumerate(scenes):
         await db.execute(
-            "INSERT INTO scenes (job_id, idx, image_index, sub_prompt, duration_s, "
-            "                    chain_from_prev, status) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'pending')",
+            "INSERT INTO scenes (job_id, idx, image_index, end_image_index, sub_prompt, "
+            "                    duration_s, chain_from_prev, status) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')",
             (
                 job_id,
                 i,
                 s["image_index"],
+                s.get("end_image_index"),
                 s["sub_prompt"],
                 s["duration_s"],
                 1 if s.get("chain_from_prev") else 0,
@@ -254,7 +256,12 @@ async def save_scenes(job_id: str, scenes: list[dict]) -> None:
 
 
 async def update_scene_fields(
-    job_id: str, idx: int, sub_prompt: str, duration_s: int, image_index: int
+    job_id: str,
+    idx: int,
+    sub_prompt: str,
+    duration_s: int,
+    image_index: int,
+    end_image_index: int | None,
 ) -> None:
     """Targeted edit of one scene (no DELETE, so clip_path/status survive).
 
@@ -264,9 +271,10 @@ async def update_scene_fields(
     """
     db = await get_db()
     await db.execute(
-        "UPDATE scenes SET sub_prompt = ?, duration_s = ?, image_index = ? "
+        "UPDATE scenes SET sub_prompt = ?, duration_s = ?, image_index = ?, "
+        "                  end_image_index = ? "
         " WHERE job_id = ? AND idx = ?",
-        (sub_prompt, duration_s, image_index, job_id, idx),
+        (sub_prompt, duration_s, image_index, end_image_index, job_id, idx),
     )
     await db.commit()
 

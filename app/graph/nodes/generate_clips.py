@@ -78,7 +78,7 @@ async def generate_clips(
         """
         return is_rendered(job_id, idx, scenes[idx])
 
-    async def generate_single(idx: int, input_image: str) -> str:
+    async def generate_single(idx: int, input_image: str, end_image: str | None) -> str:
         scene = scenes[idx]
         out_path = clip_path_for(job_id, idx)
 
@@ -103,6 +103,7 @@ async def generate_clips(
                             aspect_ratio=aspect_ratio,
                             model=model,
                             out_path=out_path,
+                            end_image_path=end_image,
                         ),
                         timeout=timeout,
                     )
@@ -151,7 +152,12 @@ async def generate_clips(
                 await extract_last_frame(prev_clip, frame_path)
                 input_image = frame_path
 
-            await generate_single(idx, input_image)
+            # The end frame is always an upload, never derived from a clip, so
+            # unlike input_image it is the same on every retry and resume.
+            end_index = scene.get("end_image_index")
+            end_image = image_paths[end_index] if end_index is not None else None
+
+            await generate_single(idx, input_image, end_image)
 
     # Process chains in parallel, scenes within a chain sequentially.
     tasks = [process_chain(chain) for chain in chains]

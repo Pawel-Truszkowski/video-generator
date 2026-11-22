@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.9.0] — 2026-11-22 — Klatka końcowa sceny i płynne przejście (roadmap 5.4)
+
+Feedback użytkownika: dwa zdjęcia (dziewczynka z kotem; ta sama dziewczynka w
+kimonie), w opisie sceny 1 „ląduje już ubrana w kimono z kolejnej sceny” — model
+wygenerował losową czerwoną sukienkę. Provider dostaje jeden obraz + tekst, więc
+odwołanie do innej sceny w opisie nic dla niego nie znaczy, a `chain_from_prev`
+przenosi wygląd tylko do przodu. Teraz scena może wskazać obraz, na którym ma się
+skończyć.
+
+- **Nowa kolumna `scenes.end_image_index`** (NULL = model sam decyduje, jak każda
+  scena sprzed 0.9.0). Przechodzi przez `load_state`, `save_scenes` i
+  `update_scene_fields`; `SceneItem` ma pole opcjonalne
+- **`model_params[*]["end_frame"]`** opisuje, jak dany model przyjmuje klatkę
+  końcową (sprawdzone w schematach OpenAPI fal.ai 21.11.2026): Kling — dodatkowe
+  pole `tail_image_url` na tym samym endpoincie; Veo — osobny endpoint
+  `first-last-frame-to-video` z polami `first_frame_url` / `last_frame_url` (bez
+  `image_url`, bo fal odrzuca nieznane pola); Wan — brak wsparcia.
+  `settings.supports_end_frame()` to jedyne źródło tej odpowiedzi
+- **`FalProvider._apply_end_frame()`** przerabia zapytanie według tego opisu i
+  zwraca endpoint. Nie modyfikuje `settings` (sprawdzone testem: dwa wywołania pod
+  rząd, argumenty porównane ze schematami fal.ai). `_translate_fal_error` ma
+  osobny komunikat dla odrzucenia obrazu końcowego przez filtr treści
+- **Walidacja `_assert_valid_end_frames`** w `POST /jobs`, `/scenes/sync` i
+  `/scenes/{idx}/update`: indeks w zakresie i model ze wsparciem, inaczej 400.
+  Odrzucamy zamiast ignorować — wygenerowanie sceny bez klatki końcowej to
+  dokładnie błąd, który naprawiamy, i użytkownik by za niego zapłacił
+- **`GET /models`** zwraca możliwości modeli dla UI — bez kopii w `app.js`
+  (por. tabela cen w 0.6.0)
+- **UI:** selektor „Koniec:” na karcie sceny; dla modelu bez wsparcia wyszarzony z
+  podpowiedzią, ale już ustawioną wartość da się wyczyścić. Skrót „Płynne przejście
+  do sceny N+1” ustawia klatkę końcową sceny N na zdjęcie N+1 i włącza
+  kontynuację na N+1 — stan wyliczany z tych trzech pól, bez osobnej flagi.
+  Miniatura takiej kontynuacji jest pełna i podpisana numerem zdjęcia
+- **`MockProvider`** przenika obraz startowy w końcowy, więc cały przepływ da się
+  sprawdzić bez kosztów
+- **Veo: `generate_audio: false`.** Domyślnie `true` na fal.ai — płaciliśmy $0.15/s
+  zamiast $0.10/s za ścieżkę, którą `stitch` wycina (`-an`)
+- Koszt sceny z klatką końcową bez zmian (cenniki fal.ai Kling i Veo)
+- Test na prawdziwych modelach: Veo trafia w klatkę końcową dokładnie, Kling
+  orientacyjnie (szczegóły w roadmapie 5.4)
+
 ## [0.8.0] — 2026-09-18 — Reczny plan scen jako domyslny tryb
 
 Planer LLM dostawal tylko liczbe zdjec i ogolny opis — nie widzial zdjec, wiec

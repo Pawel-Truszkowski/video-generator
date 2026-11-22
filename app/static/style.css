@@ -68,6 +68,9 @@ button:disabled { opacity: 0.4; cursor: not-allowed; }
 /* A continuation starts from the previous clip's last frame; its own image is unused. */
 .scene-card.chained { border-left: 3px solid #4f8cff; }
 .scene-card.chained img { opacity: 0.35; filter: grayscale(1); }
+/* ...unless the previous scene ends on a chosen image: then this IS the start. */
+.scene-card.chained.from-end img { opacity: 1; filter: none; }
+.scene-card .scene-controls select.invalid { border-color: #e05252; color: #e05252; }
 .scene-chain-hint { font-size: 0.75rem; color: #888; font-style: italic; }
 .scene-card .scene-controls label.scene-chain { display: flex; align-items: center; gap: 4px; cursor: pointer; }
 .scene-add-cont { font-size: 0.75rem; margin-left: auto; }

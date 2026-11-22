@@ -12,6 +12,27 @@ from app.config import settings
 from app.providers.base import ProviderError
 
 
+# Field names fal.ai may report in a content-policy 422, per role. Derived from
+# model_params so a new model's names cannot be forgotten here.
+START_FRAME_FIELDS = {"image_url"} | {
+    p["end_frame"]["start_field"]
+    for p in settings.model_params.values()
+    if p.get("end_frame") and p["end_frame"].get("start_field")
+}
+END_FRAME_FIELDS = {
+    p["end_frame"]["field"] for p in settings.model_params.values() if p.get("end_frame")
+}
+
+
+def _data_uri(image_path: str) -> str:
+    with open(image_path, "rb") as f:
+        img_bytes = f.read()
+    ext = os.path.splitext(image_path)[1].lower().lstrip(".")
+    if ext == "jpg":
+        ext = "jpeg"
+    return f"data:image/{ext};base64,{base64.b64encode(img_bytes).decode()}"
+
+
 def _translate_fal_error(e: FalClientError) -> ProviderError:
     """Turn a fal.ai error into a message the user can read.
 
@@ -36,7 +57,12 @@ def _translate_fal_error(e: FalClientError) -> ProviderError:
 
         if item.get("type") == "content_policy_violation":
             field = (item.get("loc") or ["?"])[-1]
-            if field == "image_url":
+            if field in END_FRAME_FIELDS:
+                hint = (
+                    "fal.ai odrzucił obraz klatki końcowej (filtr treści). "
+                    "Wybierz inny obraz końcowy albo usuń klatkę końcową sceny."
+                )
+            elif field in START_FRAME_FIELDS:
                 hint = (
                     "fal.ai odrzucił obraz wejściowy (filtr treści). Ponowienie "
                     "z tym samym obrazem nie pomoże — zmień obraz sceny albo "
@@ -110,6 +136,35 @@ def _build_arguments(
     return arguments
 
 
+def _apply_end_frame(
+    model: str, endpoint: str, arguments: dict, end_data_uri: str
+) -> str:
+    """Add the end frame to `arguments` (in place) and return the endpoint to call.
+
+    `settings.model_params[model]["end_frame"]` describes the model — see the
+    comment above model_params in app/config.py. Two shapes exist today:
+      Kling: same endpoint, one extra field (`tail_image_url`).
+      Veo:   another endpoint whose start field is `first_frame_url`, so
+             `image_url` must not be sent there at all (fal 422s on unknown
+             fields) and the end goes to `last_frame_url`.
+    """
+    spec = settings.model_params[model].get("end_frame")
+    if spec is None:
+        raise ValueError(f"Model {model} does not support end frames")
+    
+    if spec.get("start_field") is not None:
+        # Veo: switch to the other endpoint and move the start frame to its
+        # start_field, then add the end frame to its field.
+        arguments[spec["start_field"]] = arguments.pop("image_url")
+        endpoint = spec["endpoint"]
+    
+    arguments[spec["field"]] = end_data_uri
+    
+    return spec.get("endpoint") or endpoint  # Kling keeps the same endpoint
+
+    
+    
+
 class FalProvider:
     """Generates video clips via fal.ai queue API."""
 
@@ -121,21 +176,17 @@ class FalProvider:
         aspect_ratio: str,
         model: str,
         out_path: str,
+        end_image_path: str | None = None,
     ) -> str:
         endpoint = settings.model_endpoints.get(model)
         if not endpoint:
             raise ValueError(f"Unknown model: {model}")
 
-        # Read image and encode as data URI
-        with open(image_path, "rb") as f:
-            img_bytes = f.read()
-
-        ext = os.path.splitext(image_path)[1].lower().lstrip(".")
-        if ext == "jpg":
-            ext = "jpeg"
-        data_uri = f"data:image/{ext};base64,{base64.b64encode(img_bytes).decode()}"
-
-        arguments = _build_arguments(model, data_uri, prompt, duration_s, aspect_ratio)
+        arguments = _build_arguments(
+            model, _data_uri(image_path), prompt, duration_s, aspect_ratio
+        )
+        if end_image_path is not None:
+            endpoint = _apply_end_frame(model, endpoint, arguments, _data_uri(end_image_path))
 
         os.environ["FAL_KEY"] = settings.fal_key
 

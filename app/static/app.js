@@ -14,6 +14,11 @@
   // How many source images the job has, per the API: `files` is empty after a
   // resume, so the image picker has to count from the server instead.
   let imageCount = 0;
+  // Model of the job open in the plan editor, and what each model can do (from
+  // GET /models, never a copy in this file — see 0.6.0 and the price table).
+  let jobModel = null;
+  let modelCaps = {};
+  const supportsEndFrame = m => !!modelCaps[m]?.end_frame;
   // Scenes as shown on the progress screen. Separate from currentScenes (the
   // plan editor's working copy) because this one carries status/error and is
   // refreshed by SSE rather than edited by the user.
@@ -263,11 +268,15 @@
   }
   planModeInputs.forEach(r => r.addEventListener('change', applyPlanMode));
   applyPlanMode();
+  // The end-frame picker depends on the model, so the draft cards follow it.
+  modelEl.addEventListener('change', () => renderDraft());
 
   function renderDraft() {
     renderSceneCards(draftScenesEl, draftScenes, {
       imageSrc: i => (files[i] ? fileUrl(files[i]) : ''),
       imageCount: files.length,
+      endFrame: supportsEndFrame(modelEl.value),
+      modelName: modelEl.value,
       onInput: updatePlanButton,
       onFieldChange: () => {},
       onStructureChange: () => { renderDraft(); updatePlanButton(); },
@@ -276,9 +285,10 @@
     // An image only reaches the film through a scene that starts from it;
     // a continuation starts from the previous clip's last frame instead.
     const used = new Set(draftScenes.filter(s => !s.chain_from_prev).map(s => s.image_index));
+    draftScenes.forEach(s => { if (s.end_image_index != null) used.add(s.end_image_index); });
     const unused = files.map((_, i) => i).filter(i => !used.has(i));
     draftWarning.textContent = unused.length
-      ? `Zdjecia ${unused.map(i => '#' + (i + 1)).join(', ')} nie startuja zadnej sceny i nie trafia do filmu.`
+      ? `Zdjecia ${unused.map(i => '#' + (i + 1)).join(', ')} nie startuja ani nie koncza zadnej sceny i nie trafia do filmu.`
       : '';
     draftWarning.classList.toggle('hidden', !unused.length);
   }
@@ -337,6 +347,7 @@
       if (!res.ok) throw new Error(await errText(res));
       const data = await res.json();
       jobId = data.job_id;
+      jobModel = modelEl.value;
 
       connectSSE();
       if (manual) {
@@ -469,6 +480,8 @@
     renderSceneCards(scenesList, currentScenes, {
       imageSrc: sceneImageSrc,
       imageCount: files.length || imageCount,
+      endFrame: supportsEndFrame(jobModel),
+      modelName: jobModel,
       onFieldChange: i => { recalcDuration(); syncScenesToBackend(i); },
       // chain_from_prev changes how scenes group into chains, so it goes through
       // /scenes/sync like add/remove; /scenes/{idx}/update is per-field only.
@@ -481,6 +494,8 @@
    * editor (synced). Edits mutate `scenes` in place; `opts` says what else to do:
    *   imageSrc(i)          thumbnail URL for image i
    *   imageCount           options in the image picker
+   *   endFrame             whether the model takes a target last frame
+   *   modelName            for the hint when it does not
    *   onInput()            optional, on every keystroke in a description
    *   onFieldChange(i)     a field of scene i changed (text, duration, image)
    *   onStructureChange()  scenes added/removed or chaining changed; re-render
@@ -489,14 +504,24 @@
     container.innerHTML = '';
 
     scenes.forEach((s, i) => {
-      const card = document.createElement('div');
-      card.className = 'scene-card' + (s.chain_from_prev ? ' chained' : '');
+      // A continuation after a scene with an end frame starts on a KNOWN picture:
+      // the previous clip ends on that image by construction. Read it from the
+      // previous scene rather than this one's image_index, which only mirrors it.
+      const fromEnd = s.chain_from_prev && i > 0 && scenes[i - 1].end_image_index != null
+        ? scenes[i - 1].end_image_index : null;
 
-      // A continuation starts from the previous clip's last frame, not from its
-      // image_index — show that instead of a picture that will not be used.
+      const card = document.createElement('div');
+      card.className = 'scene-card'
+        + (s.chain_from_prev ? ' chained' : '')
+        + (fromEnd != null ? ' from-end' : '');
+
+      // A plain continuation starts from the previous clip's last frame, which
+      // nobody has seen yet — so its image_index thumbnail is greyed out as unused.
       const img = document.createElement('img');
-      img.src = opts.imageSrc(s.image_index);
-      img.title = s.chain_from_prev ? `Start z ostatniej klatki sceny ${i}` : '';
+      img.src = opts.imageSrc(fromEnd ?? s.image_index);
+      img.title = fromEnd != null
+        ? `Start z ostatniej klatki sceny ${i} = zdjecie #${fromEnd + 1}`
+        : s.chain_from_prev ? `Start z ostatniej klatki sceny ${i}` : '';
 
       const info = document.createElement('div');
       info.className = 'scene-info';
@@ -550,7 +575,9 @@
       if (s.chain_from_prev) {
         const hint = document.createElement('span');
         hint.className = 'scene-chain-hint';
-        hint.textContent = `start z ostatniej klatki sceny ${i}`;
+        hint.textContent = fromEnd != null
+          ? `start z ostatniej klatki sceny ${i} (zdjecie #${fromEnd + 1})`
+          : `start z ostatniej klatki sceny ${i}`;
         controls.appendChild(hint);
       } else {
         const imgLabel = document.createElement('label');
@@ -581,13 +608,16 @@
           s.chain_from_prev = cb.checked;
           // Ignored by the pipeline for a continuation, but keeps the thumbnail
           // meaningful: the shot this scene grows out of.
-          if (cb.checked) s.image_index = scenes[i - 1].image_index;
+          // The previous clip ends on its end frame when it has one.
+          if (cb.checked) s.image_index = scenes[i - 1].end_image_index ?? scenes[i - 1].image_index;
           opts.onStructureChange();
         });
         chainLabel.appendChild(cb);
         chainLabel.appendChild(document.createTextNode(' Kontynuuj poprzednia'));
         controls.appendChild(chainLabel);
       }
+
+      renderEndFrameControls(controls, scenes, i, opts);
 
       const addCont = document.createElement('button');
       addCont.className = 'btn-link scene-add-cont';
@@ -609,6 +639,70 @@
     });
   }
 
+  /**
+   * "Koniec:" picker plus the "plynne przejscie" shortcut for scene i.
+   *
+   * The shortcut is not a stored field: it is ON exactly when scene i ends on
+   * the image scene i+1 shows and i+1 continues from i. Three facts the plan
+   * already holds — a fourth copy could disagree with them.
+   */
+  function renderEndFrameControls(controls, scenes, i, opts) {
+    const s = scenes[i];
+    const next = scenes[i + 1];
+    const hasEnd = s.end_image_index != null;
+
+    const endLabel = document.createElement('label');
+    endLabel.textContent = 'Koniec:';
+    const endSel = document.createElement('select');
+    const none = document.createElement('option');
+    none.value = ''; none.textContent = 'dowolny';
+    endSel.appendChild(none);
+    for (let fi = 0; fi < opts.imageCount; fi++) {
+      const opt = document.createElement('option');
+      opt.value = fi; opt.textContent = `#${fi + 1}`;
+      if (fi === s.end_image_index) opt.selected = true;
+      endSel.appendChild(opt);
+    }
+    // Unsupported model: greyed out — but a value already set stays clearable,
+    // or the user would be stuck with a plan the API refuses.
+    if (!opts.endFrame) {
+      endSel.disabled = !hasEnd;
+      endSel.title = `Model ${opts.modelName} nie obsluguje klatki koncowej — wybierz Kling lub Veo`;
+      endLabel.title = endSel.title;
+      if (hasEnd) endSel.classList.add('invalid');
+    }
+    endSel.addEventListener('change', () => {
+      s.end_image_index = endSel.value === '' ? null : parseInt(endSel.value);
+      // A continuation's thumbnail is the frame it grows out of.
+      if (next?.chain_from_prev && s.end_image_index != null) next.image_index = s.end_image_index;
+      opts.onStructureChange();
+    });
+    controls.appendChild(endLabel);
+    controls.appendChild(endSel);
+
+    if (!next || !opts.endFrame) return;
+
+    const smooth = document.createElement('label');
+    smooth.className = 'scene-chain';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = hasEnd && next.chain_from_prev && next.image_index === s.end_image_index;
+    cb.addEventListener('change', () => {
+      if (cb.checked) {
+        s.end_image_index = next.image_index;
+        next.chain_from_prev = true;
+      } else {
+        s.end_image_index = null;
+        next.chain_from_prev = false;
+      }
+      opts.onStructureChange();
+    });
+    smooth.title = `Scena ${i + 1} konczy sie dokladnie na zdjeciu sceny ${i + 2}, a scena ${i + 2} startuje z jej ostatniej klatki`;
+    smooth.appendChild(cb);
+    smooth.appendChild(document.createTextNode(` Plynne przejscie do sceny ${i + 2}`));
+    controls.appendChild(smooth);
+  }
+
   btnAddScene.addEventListener('click', () => {
     const newScene = {
       image_index: 0,
@@ -628,6 +722,8 @@
     fd.append('sub_prompt', s.sub_prompt);
     fd.append('duration_s', s.duration_s);
     fd.append('image_index', s.image_index);
+    // Omitted to clear: FormData has no null, and '' is not an int.
+    if (s.end_image_index != null) fd.append('end_image_index', s.end_image_index);
     try {
       const res = await apiFetch(`/jobs/${jobId}/scenes/${idx}/update`, { method: 'POST', body: fd });
       // Until 0.6.0 this response was discarded and the UI showed its own sum.
@@ -923,6 +1019,7 @@
     }
 
     imageCount = detail.image_count;
+    jobModel = detail.model;
     // Narrowed to the plan-editor shape: /scenes/sync rejects the extra
     // status/clip_path fields the DB rows carry.
     currentScenes = detail.scenes.map(sc => ({
@@ -930,6 +1027,7 @@
       sub_prompt: sc.sub_prompt,
       duration_s: sc.duration_s,
       chain_from_prev: !!sc.chain_from_prev,
+      end_image_index: sc.end_image_index ?? null,
     }));
 
     // Subscribe before asking the server to start, so no early event is missed.
@@ -1367,6 +1465,13 @@
     purchase: 'Zakup', usage: 'Zuzycie', refund: 'Zwrot', bonus: 'Bonus',
   };
 
+  async function loadModelCaps() {
+    try {
+      const res = await apiFetch('/models');
+      if (res.ok) modelCaps = (await res.json()).models;
+    } catch (_) {}
+  }
+
   async function refreshBalance() {
     try {
       const res = await apiFetch('/auth/me');
@@ -1495,6 +1600,7 @@
         currentUser = await res.json();
         userEmail.textContent = currentUser.email;
         setBalance(currentUser.credit_balance);
+        await loadModelCaps();
 
         // Back from Checkout. The webhook that grants the credits can arrive
         // after this redirect, so the credits screen is more honest than a
