@@ -146,8 +146,11 @@ async def run_planning(job_id: str, state: dict) -> dict:
         return {**state, "status": "error", "error": error_msg}
 
 
-async def run_generation(job_id: str, state: dict) -> dict:
-    """Run generate_clips + stitch + finalize. Called after user approves plan."""
+async def run_generation(job_id: str, state: dict, only: set[int] | None = None) -> dict:
+    """Run generate_clips + stitch + finalize. Called after user approves plan.
+
+    `only` is passed through to generate_clips by retry_scene.
+    """
     try:
         _emit(job_id, {"type": "status", "status": "generating"})
         await _update_job_status(job_id, "generating")
@@ -168,7 +171,7 @@ async def run_generation(job_id: str, state: dict) -> dict:
             await job_state.mark_scene_error(job_id, idx, error)
             _emit(job_id, {"type": "scene", "idx": idx, "status": "error", "error": error})
 
-        result = await generate_clips(state, on_scene_done, on_scene_error)
+        result = await generate_clips(state, on_scene_done, on_scene_error, only=only)
         state.update(result)
 
         # Only stitch a complete set. generate_clips returns clip_paths with the

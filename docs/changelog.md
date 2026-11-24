@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.9.1] — 2026-11-22 — Planer zna klatkę końcową, „Ponów” tylko dla wybranej sceny, cache statyków
+
+- **Planer AI proponuje `end_image_index`** (roadmap 5.4, krok 2), ale tylko dla
+  modelu z `settings.supports_end_frame()` — dla Wana pole w ogóle nie trafia do
+  promptu, bo plan z nim i tak dostałby 400. `build_system_prompt(end_frames)`
+  dokłada regułę: odwołanie do wyglądu z innego zdjęcia → klatka końcowa, nie opis
+  słowny. `_sanitize_plan` odrzuca (nie przycina) indeks spoza zakresu, równy
+  `image_index` sceny albo niebędący liczbą — przycięty wskazałby zdjęcie, którego
+  nikt nie wybrał. Planer nie widzi zdjęć, więc działa tylko, gdy opis wprost mówi
+  „ze zdjęcia 2”
+- **„Ponów” na jednej scenie nie generuje już innych scen w `error`** (roadmap 1.4).
+  `generate_clips(only=...)` uruchamia tylko łańcuchy zawierające wskazane sceny;
+  `_retry_targets()` wyznacza scenę i jej niewygenerowane następniczki w łańcuchu.
+  Ta sama lista idzie do `_charge` i do `only=`. Przy okazji naprawione odwrotne
+  niedopłacenie: dotąd retry pobierał opłatę tylko za jedną scenę, a renderował też
+  sceny `pending` dalej w łańcuchu — za darmo
+- **`Cache-Control: no-cache` dla plików statycznych** (`RevalidatingStaticFiles` w
+  `app/main.py`). Starlette wysyła ETag bez `Cache-Control`, więc przeglądarka
+  zgadywała świeżość i po deployu trzymała stary `app.js`. Teraz każde wejście to
+  rewalidacja (304, gdy plik bez zmian). Endpointy z własnym nagłówkiem (zdjęcia
+  joba: `private, max-age=3600`) zachowują go
+
 ## [0.9.0] — 2026-11-22 — Klatka końcowa sceny i płynne przejście (roadmap 5.4)
 
 Feedback użytkownika: dwa zdjęcia (dziewczynka z kotem; ta sama dziewczynka w

@@ -56,7 +56,7 @@ Niezweryfikowane recznie — przed poprawka najpierw odtworzyc.
       scen (`save_scenes` wykonuje sie dopiero po udanym planowaniu). "Wznow"
       generuje wtedy nieaktualny plan bez nacisniecia "Generuj". Poprawka razem z
       punktem wyzej
-- [ ] **Sredni:** "Ponow" na jednej scenie generuje tez inne sceny w `error`
+- [x] **Sredni (NAPRAWIONE 0.9.1):** "Ponow" na jednej scenie generuje tez inne sceny w `error`
       (~l. 462) — `reset_scene` czysci tylko `idx`, a `run_generation` bierze
       wszystko, co nie jest `done`. Placi sie za sceny, ktorych uzytkownik nie
       wybral, a scena odrzucona przez filtr tresci znow wywraca joba na `error`
@@ -291,8 +291,8 @@ ignoruje jej `image_index`, więc zdjęcie z kimonem w ogóle by nie dotarło do
 - [x] Skrót „Płynne przejście do sceny N+1” — stan wyliczany z trzech pól, bez
       osobnej flagi. Miniatura takiej kontynuacji jest pełna (pokazuje obraz końcowy
       poprzedniej sceny), zwykła kontynuacja dalej wyszarzona
-- [ ] Przy okazji: błąd „Ponów generuje też inne sceny w `error`” z 1.4 — przeniesione,
-      nie zrobione w 0.9.0
+- [x] Przy okazji: błąd „Ponów generuje też inne sceny w `error`” z 1.4 — naprawione
+      w 0.9.1 (`generate_clips(only=...)` + `_retry_targets`)
 
 **Wyniki testu na prawdziwych modelach (22.11.2026, czerwony → niebieski, ~$0.75)**
 - Veo trafia w klatkę końcową co do piksela (RGB końca 1,4,253). Kling traktuje ją
@@ -303,7 +303,7 @@ ignoruje jej `image_index`, więc zdjęcie z kimonem w ogóle by nie dotarło do
 - [ ] Do decyzji: podpowiedź w UI przy Klingu („klatka końcowa jako wskazówka”)
 
 **Znalezione przy okazji**
-- [ ] **Cache `app.js` po wdrożeniu.** `StaticFiles` nie wersjonuje plików, przeglądarka
+- [x] **Cache `app.js` po wdrożeniu (NAPRAWIONE 0.9.1: `Cache-Control: no-cache`).** `StaticFiles` nie wersjonuje plików, przeglądarka
       trzymała stary skrypt nawet po zwykłym przeładowaniu. Po deployu użytkownik może
       nie widzieć nowych pól (nic się nie psuje — stary UI po prostu nie wysyła
       `end_image_index`). Poprawka: `app.js?v=<wersja>` w `index.html` albo nagłówek
@@ -314,8 +314,9 @@ ignoruje jej `image_index`, więc zdjęcie z kimonem w ogóle by nie dotarło do
       startowym
 
 **Krok 2 — planer zna end frame**
-- [ ] `end_image_index` w `SYSTEM_PROMPT` + `_sanitize_plan()`: odwołanie do wyglądu
-      z innego obrazu → end frame zamiast opisu słownego
+- [x] `end_image_index` w `SYSTEM_PROMPT` + `_sanitize_plan()`: odwołanie do wyglądu
+      z innego obrazu → end frame zamiast opisu słownego (0.9.1; tylko dla modeli ze
+      wsparciem). Niesprawdzone na prawdziwym LLM — mock planera nie ustawia pola
 
 **Krok 3 — globalne obrazy referencyjne postaci/strojów (później)**
 - [ ] Osobna klasa endpointów (reference-to-video / „elements”), inne ceny — rozpoznanie

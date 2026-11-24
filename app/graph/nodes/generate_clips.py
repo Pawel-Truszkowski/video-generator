@@ -35,8 +35,13 @@ async def generate_clips(
     state: dict,
     on_scene_done: SceneDone | None = None,
     on_scene_error: SceneError | None = None,
+    only: set[int] | None = None,
 ) -> dict:
     """Generate video clips for all scenes, with last-frame chaining.
+
+    `only` (a retry) limits the run to the chains containing those scenes. Without
+    it, every scene not on disk is attempted -- including other scenes in 'error',
+    which a retry of one scene must not pay for again.
 
     Resumable: a scene whose clip is already on disk is skipped, so restarting a
     half-finished job does not pay fal.ai twice for the same seconds of video.
@@ -158,6 +163,11 @@ async def generate_clips(
             end_image = image_paths[end_index] if end_index is not None else None
 
             await generate_single(idx, input_image, end_image)
+
+    if only is not None:
+        # Whole chains, not single scenes: a scene in the middle needs the clips
+        # before it (reused from disk) to extract its input frame.
+        chains = [c for c in chains if only.intersection(c)]
 
     # Process chains in parallel, scenes within a chain sequentially.
     tasks = [process_chain(chain) for chain in chains]

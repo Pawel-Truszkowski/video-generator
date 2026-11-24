@@ -665,15 +665,38 @@ def _assert_scene_retryable(job: aiosqlite.Row, scene: dict) -> None:
         raise HTTPException(409, f"Nie można powtórzyć sceny w statusie: {scene.get('status')}")
 
 
+def _retry_targets(scenes: list[dict], idx: int) -> list[int]:
+    """The scenes a retry of `idx` will render, in order.
+
+    One list drives both what is charged and what generate_clips may run
+    (`only=`), so the two cannot disagree: a scene rendered but not in the list
+    would be free, a scene in the list but never rendered is refunded by
+    settle_job anyway.
+
+    `scenes[i]["chain_from_prev"]` is True when scene i continues scene i-1;
+    `scenes[i]["status"]` is 'pending' / 'done' / 'error'.
+    """
+    targets = [idx]
+    for j in range(idx + 1, len(scenes)):
+        if not scenes[j].get("chain_from_prev"):
+            break  # the next chain is not part of this retry
+        # A 'done' clip further on is reused from disk (already_rendered), so
+        # it is not rendered again and must not be billed again.
+        if scenes[j].get("status") != "done":
+            targets.append(j)
+    return targets
+
+
 @router.post("/jobs/{job_id}/scenes/{idx}/retry")
 async def retry_scene(job_id: str, idx: int, job: aiosqlite.Row = Depends(get_owned_job)):
     """Regenerate one failed scene, then carry the job on to stitching.
 
     No dedicated generation path: clearing this row makes already_rendered()
     return False for this scene and True for every other, so the ordinary
-    run_generation refills exactly the one gap. A scene later in the same chain
-    needs no cascade either — process_chain is sequential, so anything after a
-    failure never ran and is still 'pending'.
+    run_generation refills the gap. `only=` keeps it to this scene's chain: other
+    scenes in 'error' are not rendered (nor charged) behind the user's back.
+    Scenes after `idx` in the same chain never ran ('pending') and do run, so
+    they are charged here too -- see _retry_targets.
     """
     state = await job_state.load_state(job_id)
     if state is None or not state["scenes"]:
@@ -694,7 +717,8 @@ async def retry_scene(job_id: str, idx: int, job: aiosqlite.Row = Depends(get_ow
 
     # Same reason as the checks above: refusing after the wipe would leave the
     # scene cleared with nothing running to refill it.
-    await _charge(job, [state["scenes"][idx]], f"Ponowienie sceny {idx + 1}")
+    targets = _retry_targets(state["scenes"], idx)
+    await _charge(job, [state["scenes"][i] for i in targets], f"Ponowienie sceny {idx + 1}")
 
     await job_state.reset_scene(job_id, idx)
     # The status reset alone would be enough for already_rendered(), but a
@@ -705,7 +729,7 @@ async def retry_scene(job_id: str, idx: int, job: aiosqlite.Row = Depends(get_ow
             os.remove(path)
 
     state = await job_state.load_state(job_id)
-    _start(job_id, job["user_id"], run_generation(job_id, state))
+    _start(job_id, job["user_id"], run_generation(job_id, state, only=set(targets)))
 
     return {"status": "generating", "idx": idx}
 
