@@ -500,13 +500,27 @@
    *   onFieldChange(i)     a field of scene i changed (text, duration, image)
    *   onStructureChange()  scenes added/removed or chaining changed; re-render
    */
+  /**
+   * The upload a continuation visibly grows out of: walk back through the chain
+   * to the last known picture — an end frame, or the chain head's own image.
+   * Derived, never written into image_index: a continuation's own image_index is
+   * unused while it is chained and must survive unticking "Kontynuuj".
+   */
+  function chainOriginImage(scenes, i) {
+    while (i > 0 && scenes[i].chain_from_prev) {
+      if (scenes[i - 1].end_image_index != null) return scenes[i - 1].end_image_index;
+      i--;
+    }
+    return scenes[i].image_index;
+  }
+
   function renderSceneCards(container, scenes, opts) {
     container.innerHTML = '';
 
     scenes.forEach((s, i) => {
       // A continuation after a scene with an end frame starts on a KNOWN picture:
       // the previous clip ends on that image by construction. Read it from the
-      // previous scene rather than this one's image_index, which only mirrors it.
+      // previous scene, not from this one's image_index (unused while chained).
       const fromEnd = s.chain_from_prev && i > 0 && scenes[i - 1].end_image_index != null
         ? scenes[i - 1].end_image_index : null;
 
@@ -516,9 +530,9 @@
         + (fromEnd != null ? ' from-end' : '');
 
       // A plain continuation starts from the previous clip's last frame, which
-      // nobody has seen yet — so its image_index thumbnail is greyed out as unused.
+      // nobody has seen yet — so it shows the shot it grows out of, greyed out.
       const img = document.createElement('img');
-      img.src = opts.imageSrc(fromEnd ?? s.image_index);
+      img.src = opts.imageSrc(s.chain_from_prev ? chainOriginImage(scenes, i) : s.image_index);
       img.title = fromEnd != null
         ? `Start z ostatniej klatki sceny ${i} = zdjecie #${fromEnd + 1}`
         : s.chain_from_prev ? `Start z ostatniej klatki sceny ${i}` : '';
@@ -605,11 +619,10 @@
         cb.type = 'checkbox';
         cb.checked = !!s.chain_from_prev;
         cb.addEventListener('change', () => {
+          // image_index is left alone: unused while chained, and it is what the
+          // scene falls back to when unticked (until 0.9.1 it was overwritten
+          // with the previous scene's image and lost).
           s.chain_from_prev = cb.checked;
-          // Ignored by the pipeline for a continuation, but keeps the thumbnail
-          // meaningful: the shot this scene grows out of.
-          // The previous clip ends on its end frame when it has one.
-          if (cb.checked) s.image_index = scenes[i - 1].end_image_index ?? scenes[i - 1].image_index;
           opts.onStructureChange();
         });
         chainLabel.appendChild(cb);
@@ -642,9 +655,10 @@
   /**
    * "Koniec:" picker plus the "plynne przejscie" shortcut for scene i.
    *
-   * The shortcut is not a stored field: it is ON exactly when scene i ends on
-   * the image scene i+1 shows and i+1 continues from i. Three facts the plan
-   * already holds — a fourth copy could disagree with them.
+   * The shortcut is not a stored field: it is ON exactly when scene i ends on a
+   * chosen image and scene i+1 continues from it — two facts the plan already
+   * holds, so a third copy could only disagree with them. Ticking it picks
+   * scene i+1's own image as the end frame unless one is already chosen.
    */
   function renderEndFrameControls(controls, scenes, i, opts) {
     const s = scenes[i];
@@ -672,9 +686,9 @@
       if (hasEnd) endSel.classList.add('invalid');
     }
     endSel.addEventListener('change', () => {
+      // The next scene's image_index is not touched: its thumbnail derives from
+      // this end frame (chainOriginImage), and its own image must survive.
       s.end_image_index = endSel.value === '' ? null : parseInt(endSel.value);
-      // A continuation's thumbnail is the frame it grows out of.
-      if (next?.chain_from_prev && s.end_image_index != null) next.image_index = s.end_image_index;
       opts.onStructureChange();
     });
     controls.appendChild(endLabel);
@@ -686,10 +700,10 @@
     smooth.className = 'scene-chain';
     const cb = document.createElement('input');
     cb.type = 'checkbox';
-    cb.checked = hasEnd && next.chain_from_prev && next.image_index === s.end_image_index;
+    cb.checked = hasEnd && next.chain_from_prev;
     cb.addEventListener('change', () => {
       if (cb.checked) {
-        s.end_image_index = next.image_index;
+        s.end_image_index ??= next.image_index;
         next.chain_from_prev = true;
       } else {
         s.end_image_index = null;

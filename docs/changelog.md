@@ -21,6 +21,14 @@
   zgadywała świeżość i po deployu trzymała stary `app.js`. Teraz każde wejście to
   rewalidacja (304, gdy plik bez zmian). Endpointy z własnym nagłówkiem (zdjęcia
   joba: `private, max-age=3600`) zachowują go
+- **„Kontynuuj poprzednią” nie nadpisuje już zdjęcia sceny.** Zaznaczenie
+  ustawiało `image_index` na zdjęcie poprzedniej sceny, a odznaczenie go nie
+  przywracało — po „Kontynuuj” → odznacz → „Płynne przejście” scena kończyła się
+  na własnym zdjęciu startowym. Teraz `image_index` kontynuacji pozostaje
+  nietknięty (pipeline go i tak ignoruje), a miniaturę wylicza `chainOriginImage()`
+  wstecz przez łańcuch. Skrót „Płynne przejście” jest włączony, gdy scena ma
+  klatkę końcową, a następna jest kontynuacją — bez warunku równości zdjęć, który
+  opierał się właśnie na tym nadpisywaniu
 
 ## [0.9.0] — 2026-11-22 — Klatka końcowa sceny i płynne przejście (roadmap 5.4)
 

@@ -308,7 +308,7 @@ ignoruje jej `image_index`, więc zdjęcie z kimonem w ogóle by nie dotarło do
       nie widzieć nowych pól (nic się nie psuje — stary UI po prostu nie wysyła
       `end_image_index`). Poprawka: `app.js?v=<wersja>` w `index.html` albo nagłówek
       `Cache-Control: no-cache` dla `/static`
-- [ ] **„Kontynuuj poprzednią” nadpisuje `image_index`** sceny zdjęciem poprzedniej i
+- [x] **(NAPRAWIONE 0.9.1) „Kontynuuj poprzednią” nadpisuje `image_index`** sceny zdjęciem poprzedniej i
       odznaczenie go nie przywraca. Zachowanie sprzed 0.9.0, ale teraz szkodzi: po
       „Kontynuuj” → odznacz → „Płynne przejście” scena kończy się na własnym zdjęciu
       startowym
