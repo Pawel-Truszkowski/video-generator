@@ -168,7 +168,12 @@ async def list_models():
     app.js — a second copy of the price table drifted in 0.6.0."""
     return {
         "models": {
-            m: {"end_frame": settings.supports_end_frame(m)}
+            m: {
+                "end_frame": settings.supports_end_frame(m),
+                # What the user pays, not fal.ai's USD/s: credits are the only
+                # price the UI shows.
+                "credits_per_s": credits.credit_rate(m),
+            }
             for m in settings.model_costs
         }
     }

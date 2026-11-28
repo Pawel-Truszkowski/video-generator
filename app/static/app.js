@@ -1523,6 +1523,22 @@
       const res = await apiFetch('/models');
       if (res.ok) modelCaps = (await res.json()).models;
     } catch (_) {}
+    decorateModelOptions();
+  }
+
+  /**
+   * Append price and capabilities to each model's name in the picker, from
+   * GET /models — the option text in index.html is only the name. Re-runnable:
+   * the bare name is kept in data-name on first pass.
+   */
+  function decorateModelOptions() {
+    for (const opt of modelEl.options) {
+      opt.dataset.name ??= opt.textContent;
+      const caps = modelCaps[opt.value];
+      if (!caps) continue;  // /models failed: the bare name still works
+      const extra = caps.end_frame ? 'plynne przejscia' : 'bez plynnych przejsc';
+      opt.textContent = `${opt.dataset.name} — ${caps.credits_per_s} kr/s · ${extra}`;
+    }
   }
 
   async function refreshBalance() {

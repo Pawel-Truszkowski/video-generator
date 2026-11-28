@@ -38,6 +38,13 @@
   wybór „Przez zdjęcie:” ustawia punkt styku (klatkę końcową poprzedniej
   sceny), a karta poprzedniej sceny tylko go pokazuje — jedno edytowalne pole
   zamiast dwóch. Dla Wana opcja jest wyłączona z dopiskiem „(Kling/Veo)”
+- **Wybór modelu na górze formularza, domyślnie Kling.** Od 0.9.0 model decyduje,
+  jakie opcje mają sceny (klatka końcowa, płynne przejście), więc wybiera się go
+  przed układaniem scen, a nie po. Domyślny Kling zamiast Wana: tańszy z dwóch
+  modeli z płynnymi przejściami. Opcje listy pokazują cenę w kredytach za sekundę
+  i możliwości — dokładane w `app.js` z `GET /models`, który zwraca teraz też
+  `credits_per_s` (`credits.credit_rate`); ceny w USD wpisane na sztywno w
+  `index.html` zniknęły
 
 ## [0.9.0] — 2026-11-22 — Klatka końcowa sceny i płynne przejście (roadmap 5.4)
 
