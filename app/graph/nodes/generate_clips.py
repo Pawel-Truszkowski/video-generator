@@ -182,10 +182,9 @@ async def generate_clips(
     if failed:
         print(f"[job {job_id}] {len(failed)}/{len(scenes)} scen nieudanych: {failed}")
 
+    # No clip list in the result: with `only=` this run may not visit every
+    # scene, so stitch derives the paths from the plan itself (clip_path_for).
     return {
-        # Gaps are squeezed out, so this list only lines up with chain_flags when
-        # every scene rendered — run_generation checks that before stitching.
-        "clip_paths": [p for p in clip_paths if p is not None],
         "status": "error" if failed else "stitching",
         "failed_scenes": failed,
     }

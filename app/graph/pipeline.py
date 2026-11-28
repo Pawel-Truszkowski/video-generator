@@ -174,9 +174,8 @@ async def run_generation(job_id: str, state: dict, only: set[int] | None = None)
         result = await generate_clips(state, on_scene_done, on_scene_error, only=only)
         state.update(result)
 
-        # Only stitch a complete set. generate_clips returns clip_paths with the
-        # gaps squeezed out, so one missing scene would shift the list against
-        # chain_flags and stitch_clips would crossfade the wrong pairs.
+        # Only stitch a complete set: stitch takes one clip per planned scene,
+        # so a missing one would be a missing file, not a shorter film.
         missing = [i for i, s in enumerate(state["scenes"]) if s.get("status") != "done"]
         if missing:
             msg = f"Nie wygenerowano scen: {', '.join(str(i + 1) for i in missing)}"
