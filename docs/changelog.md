@@ -45,6 +45,12 @@
   i możliwości — dokładane w `app.js` z `GET /models`, który zwraca teraz też
   `credits_per_s` (`credits.credit_rate`); ceny w USD wpisane na sztywno w
   `index.html` zniknęły
+- **Poprawka: film po „Ponów” zawierał tylko ponowione sceny.** Od `only=` (wyżej)
+  `generate_clips` zwracał w `clip_paths` tylko klipy łańcuchów, które odwiedził,
+  a `stitch` sklejał tę listę — trzy sceny `done`, film 5 s zamiast 15 s, bez
+  żadnego błędu. Teraz `stitch` buduje listę z planu (`clip_path_for` dla każdej
+  sceny), a `clip_paths` zniknął z wyniku `generate_clips`. Ścieżka sprzed 0.9.1
+  (ponowienie zawsze odwiedzało wszystkie sceny) tego błędu nie miała
 
 ## [0.9.0] — 2026-11-22 — Klatka końcowa sceny i płynne przejście (roadmap 5.4)
 
