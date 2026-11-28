@@ -167,5 +167,22 @@ async def health():
 
 # Keep this LAST — Mount("/") matches every path, so any router included below
 # it is silently unreachable (its routes would return static-file 404s).
+class RevalidatingStaticFiles(StaticFiles):
+    """StaticFiles that makes the browser ask before reusing a cached copy.
+
+    Starlette sends ETag/Last-Modified but no Cache-Control, which lets a browser
+    apply heuristic freshness (a fraction of the file's age) and keep serving an
+    old app.js after a deploy -- seen in 0.9.0, where the new end-frame controls
+    did not appear even after a plain reload. `no-cache` still allows caching;
+    it only forces a revalidation, answered with a cheap 304 when nothing changed.
+    setdefault, not assignment: a future static route with its own policy wins.
+    """
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
+
 static_dir = os.path.join(os.path.dirname(__file__), "static")
-app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
+app.mount("/", RevalidatingStaticFiles(directory=static_dir, html=True), name="static")

@@ -147,6 +147,11 @@ async def _migrate(db: aiosqlite.Connection) -> None:
         # the reason a scene failed has to survive a restart and be readable per row.
         await db.execute("ALTER TABLE scenes ADD COLUMN error TEXT")
 
+    if "end_image_index" not in scene_cols:
+        # Target last frame of the clip (5.4 in the roadmap). NULL = the model
+        # decides how the scene ends, which is what every pre-existing scene did.
+        await db.execute("ALTER TABLE scenes ADD COLUMN end_image_index INTEGER")
+
     if "image_index" not in scene_cols:
         await db.execute(
             "ALTER TABLE scenes ADD COLUMN image_index INTEGER NOT NULL DEFAULT 0"

@@ -56,7 +56,7 @@ Niezweryfikowane recznie — przed poprawka najpierw odtworzyc.
       scen (`save_scenes` wykonuje sie dopiero po udanym planowaniu). "Wznow"
       generuje wtedy nieaktualny plan bez nacisniecia "Generuj". Poprawka razem z
       punktem wyzej
-- [ ] **Sredni:** "Ponow" na jednej scenie generuje tez inne sceny w `error`
+- [x] **Sredni (NAPRAWIONE 0.9.1):** "Ponow" na jednej scenie generuje tez inne sceny w `error`
       (~l. 462) — `reset_scene` czysci tylko `idx`, a `run_generation` bierze
       wszystko, co nie jest `done`. Placi sie za sceny, ktorych uzytkownik nie
       wybral, a scena odrzucona przez filtr tresci znow wywraca joba na `error`
@@ -193,6 +193,11 @@ ktora rezerwuja.
       ale nikt tego nie mierzy
 - [ ] Brak wygasania kredytow i zwrotu pieniedzy (tylko kredytow)
 - [ ] Planowanie (koszt LLM) jest darmowe — do decyzji, czy ma takie zostac
+- [x] **Veo płaci za dźwięk, który wyrzucamy.** — NAPRAWIONE (0.9.0), potwierdzone klipem bez audio. `generate_audio` ma w schemacie fal.ai
+      domyślnie `true` (stawka $0.15/s zamiast $0.10/s), a `model_params["veo-3.1-fast"]`
+      go nie wysyła; `stitch` i tak tnie audio (`-an` w `services/ffmpeg.py`).
+      Realna marża na Veo to ~1.33x zamiast `CREDIT_MARGIN=2.0`. Poprawka:
+      `"generate_audio": False` w `extra` (też dla endpointu first-last, patrz 5.4)
 
 ---
 
@@ -253,6 +258,68 @@ Zaleznosci: Faza 1-3
 - [ ] Wybor aspect ratio: 16:9, 9:16 (vertical), 1:1
 - [ ] Dodawanie sciezki audio (upload MP3 + FFmpeg mux)
 - [ ] Watermark (opcjonalny, usuwany po zaplacie)
+
+### 5.4 Ciągłość wizualna między scenami — KROK 1 ZROBIONY (0.9.0)
+Feedback użytkownika (21.11.2026): 2 obrazy (dziewczynka ze zwykłym strojem + kot;
+dziewczynka w kimonie), prompt sceny 1 „ląduje już ubrana w kimono z kolejnej sceny”
+→ model wygenerował losową czerwoną sukienkę. Przyczyna: provider dostaje jeden obraz
++ tekst, odwołanie do innej sceny w tekście nic dla niego nie znaczy.
+`chain_from_prev` (już jest) przenosi wygląd tylko do przodu, a włączony na scenie 2
+ignoruje jej `image_index`, więc zdjęcie z kimonem w ogóle by nie dotarło do modelu.
+
+**Krok 0 — rozpoznanie fal.ai — ZROBIONE (21.11.2026)**, ze schematów OpenAPI
+(`https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=...`):
+
+| Model | End frame | Jak | Cena |
+|---|---|---|---|
+| `kling-2.5-turbo` | tak | pole `tail_image_url` na tym samym endpoincie | bez zmian ($0.07/s) |
+| `veo-3.1-fast` | tak | **inny endpoint** `fal-ai/veo3.1/fast/first-last-frame-to-video`, pola `first_frame_url` + `last_frame_url` (zamiast `image_url`) | bez zmian ($0.10/s bez audio) |
+| `wan` | **nie** | — | — |
+
+**Krok 1 — end frame per scena + skrót „płynne przejście” — ZROBIONE (0.9.0)**
+- [x] `scenes.end_image_index INTEGER NULL` w `_migrate()`
+- [x] `model_params[*]["end_frame"]`: `field` / `endpoint` / `start_field` albo `None` (wan)
+- [x] `VideoProvider.generate_clip(..., end_image_path=None)`; `FalProvider._apply_end_frame()`
+      dokłada `tail_image_url` (Kling) albo przełącza endpoint i nazwy pól (Veo)
+- [x] `MockProvider`: przenikanie start→end, ostatnia sekunda to czysty obraz końcowy
+- [x] Walidacja (`_assert_valid_end_frames`) w `POST /jobs`, `/scenes/sync` i
+      `/scenes/{idx}/update`: zakres indeksu + model wspiera end frame (inaczej 400)
+- [x] `process_chain` przekazuje `image_paths[end_image_index]`
+- [x] UI (`renderSceneCards`): selektor „Koniec:”; dla modelu bez wsparcia wyszarzony
+      z podpowiedzią, ale ustawioną wartość da się wyczyścić (czerwony). Możliwości
+      modeli z `GET /models`, nie z kopii w `app.js`
+- [x] Skrót „Płynne przejście do sceny N+1” — stan wyliczany z trzech pól, bez
+      osobnej flagi. Miniatura takiej kontynuacji jest pełna (pokazuje obraz końcowy
+      poprzedniej sceny), zwykła kontynuacja dalej wyszarzona
+- [x] Przy okazji: błąd „Ponów generuje też inne sceny w `error`” z 1.4 — naprawione
+      w 0.9.1 (`generate_clips(only=...)` + `_retry_targets`)
+
+**Wyniki testu na prawdziwych modelach (22.11.2026, czerwony → niebieski, ~$0.75)**
+- Veo trafia w klatkę końcową co do piksela (RGB końca 1,4,253). Kling traktuje ją
+  orientacyjnie: kolorystyka i kompozycja się zgadzają (34,29,205), ale model potrafi
+  coś dorobić — na pustych planszach dorysował postać. Płynne przejście jest na to
+  odporne, bo scena N+1 startuje z faktycznej ostatniej klatki, nie z uploadu
+- [ ] Test na prawdziwej parze zdjęć z feedbacku (dziewczynka z kotem → kimono), na Veo
+- [ ] Do decyzji: podpowiedź w UI przy Klingu („klatka końcowa jako wskazówka”)
+
+**Znalezione przy okazji**
+- [x] **Cache `app.js` po wdrożeniu (NAPRAWIONE 0.9.1: `Cache-Control: no-cache`).** `StaticFiles` nie wersjonuje plików, przeglądarka
+      trzymała stary skrypt nawet po zwykłym przeładowaniu. Po deployu użytkownik może
+      nie widzieć nowych pól (nic się nie psuje — stary UI po prostu nie wysyła
+      `end_image_index`). Poprawka: `app.js?v=<wersja>` w `index.html` albo nagłówek
+      `Cache-Control: no-cache` dla `/static`
+- [x] **(NAPRAWIONE 0.9.1) „Kontynuuj poprzednią” nadpisuje `image_index`** sceny zdjęciem poprzedniej i
+      odznaczenie go nie przywraca. Zachowanie sprzed 0.9.0, ale teraz szkodzi: po
+      „Kontynuuj” → odznacz → „Płynne przejście” scena kończy się na własnym zdjęciu
+      startowym
+
+**Krok 2 — planer zna end frame**
+- [x] `end_image_index` w `SYSTEM_PROMPT` + `_sanitize_plan()`: odwołanie do wyglądu
+      z innego obrazu → end frame zamiast opisu słownego (0.9.1; tylko dla modeli ze
+      wsparciem). Niesprawdzone na prawdziwym LLM — mock planera nie ustawia pola
+
+**Krok 3 — globalne obrazy referencyjne postaci/strojów (później)**
+- [ ] Osobna klasa endpointów (reference-to-video / „elements”), inne ceny — rozpoznanie
 
 ---
 

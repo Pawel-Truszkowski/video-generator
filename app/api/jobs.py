@@ -139,6 +139,46 @@ def _assert_valid_image_indexes(scenes: list[dict], image_count: int) -> None:
             raise HTTPException(400, f"Nieprawidłowy indeks zdjęcia: {s['image_index']}")
 
 
+def _assert_valid_end_frames(
+    scenes: list[dict], image_count: int, model: str, first_idx: int = 0
+) -> None:
+    """A scene's end frame must be an uploaded image, on a model that takes one.
+
+    Refused rather than dropped for a model without support (decision in
+    roadmap 5.4): silently rendering without the end frame is exactly the
+    "random red dress" this feature exists to fix, and the user would pay for it.
+    """
+    for i, s in enumerate(scenes, start=first_idx):
+        end = s.get("end_image_index")
+        if end is None:
+            continue
+        if not settings.supports_end_frame(model):
+            raise HTTPException(
+                400,
+                f"Model {model} nie obsługuje klatki końcowej (scena {i + 1}). "
+                "Usuń klatkę końcową albo wybierz inny model.",
+            )
+        if end < 0 or end >= image_count:
+            raise HTTPException(400, f"Nieprawidłowy indeks klatki końcowej: {end}")
+
+
+@router.get("/models")
+async def list_models():
+    """What the UI may offer per model. Derived from config, never copied into
+    app.js — a second copy of the price table drifted in 0.6.0."""
+    return {
+        "models": {
+            m: {
+                "end_frame": settings.supports_end_frame(m),
+                # What the user pays, not fal.ai's USD/s: credits are the only
+                # price the UI shows.
+                "credits_per_s": credits.credit_rate(m),
+            }
+            for m in settings.model_costs
+        }
+    }
+
+
 def _assert_valid_model(model: str) -> None:
     """Refuse a model with no price. See job_state.cost_per_second()."""
     if model not in settings.model_costs:
@@ -201,6 +241,7 @@ class SceneItem(BaseModel):
     sub_prompt: str
     duration_s: int
     chain_from_prev: bool = False
+    end_image_index: int | None = None
 
     @field_validator("duration_s")
     @classmethod
@@ -236,6 +277,7 @@ async def sync_scenes(
     scenes = [s.model_dump() for s in body.scenes]
 
     _assert_valid_image_indexes(scenes, len(state["image_paths"]))
+    _assert_valid_end_frames(scenes, len(state["image_paths"]), state["model"])
 
     await job_state.save_scenes(job_id, scenes)
 
@@ -304,6 +346,7 @@ async def create_job(
         if not manual_scenes:
             raise HTTPException(400, "Plan musi mieć co najmniej jedną scenę")
         _assert_valid_image_indexes(manual_scenes, len(images))
+        _assert_valid_end_frames(manual_scenes, len(images), model)
         _assert_valid_manual_scenes(manual_scenes)
     elif not prompt:
         raise HTTPException(400, "Opis filmu jest wymagany dla plannera AI")
@@ -452,9 +495,11 @@ async def update_scene(
     sub_prompt: str = Form(...),
     duration_s: int = Form(...),
     image_index: int = Form(...),
+    # Omitted by the client to clear it: an empty form field is not a None.
+    end_image_index: int | None = Form(None),
     job: aiosqlite.Row = Depends(get_owned_job),
 ):
-    """Allow user to edit a scene's sub_prompt, duration or source image."""
+    """Allow user to edit a scene's sub_prompt, duration, source or end image."""
     state = await job_state.load_state(job_id)
     if state is None or not state["scenes"]:
         raise HTTPException(400, "Brak planu dla tego joba")
@@ -474,10 +519,16 @@ async def update_scene(
     state["scenes"][idx]["sub_prompt"] = sub_prompt
     state["scenes"][idx]["duration_s"] = duration_s
     state["scenes"][idx]["image_index"] = image_index
+    state["scenes"][idx]["end_image_index"] = end_image_index
+    _assert_valid_end_frames(
+        [state["scenes"][idx]], len(state["image_paths"]), state["model"], first_idx=idx
+    )
 
     # Targeted UPDATE, not save_scenes: rewriting the whole list would reset
     # every scene's status/clip_path for a one-field edit.
-    await job_state.update_scene_fields(job_id, idx, sub_prompt, duration_s, image_index)
+    await job_state.update_scene_fields(
+        job_id, idx, sub_prompt, duration_s, image_index, end_image_index
+    )
 
     est_cost = job_state.recalc_cost(state["model"], state["scenes"])
     await job_state.set_job_cost(job_id, est_cost)
@@ -619,15 +670,38 @@ def _assert_scene_retryable(job: aiosqlite.Row, scene: dict) -> None:
         raise HTTPException(409, f"Nie można powtórzyć sceny w statusie: {scene.get('status')}")
 
 
+def _retry_targets(scenes: list[dict], idx: int) -> list[int]:
+    """The scenes a retry of `idx` will render, in order.
+
+    One list drives both what is charged and what generate_clips may run
+    (`only=`), so the two cannot disagree: a scene rendered but not in the list
+    would be free, a scene in the list but never rendered is refunded by
+    settle_job anyway.
+
+    `scenes[i]["chain_from_prev"]` is True when scene i continues scene i-1;
+    `scenes[i]["status"]` is 'pending' / 'done' / 'error'.
+    """
+    targets = [idx]
+    for j in range(idx + 1, len(scenes)):
+        if not scenes[j].get("chain_from_prev"):
+            break  # the next chain is not part of this retry
+        # A 'done' clip further on is reused from disk (already_rendered), so
+        # it is not rendered again and must not be billed again.
+        if scenes[j].get("status") != "done":
+            targets.append(j)
+    return targets
+
+
 @router.post("/jobs/{job_id}/scenes/{idx}/retry")
 async def retry_scene(job_id: str, idx: int, job: aiosqlite.Row = Depends(get_owned_job)):
     """Regenerate one failed scene, then carry the job on to stitching.
 
     No dedicated generation path: clearing this row makes already_rendered()
     return False for this scene and True for every other, so the ordinary
-    run_generation refills exactly the one gap. A scene later in the same chain
-    needs no cascade either — process_chain is sequential, so anything after a
-    failure never ran and is still 'pending'.
+    run_generation refills the gap. `only=` keeps it to this scene's chain: other
+    scenes in 'error' are not rendered (nor charged) behind the user's back.
+    Scenes after `idx` in the same chain never ran ('pending') and do run, so
+    they are charged here too -- see _retry_targets.
     """
     state = await job_state.load_state(job_id)
     if state is None or not state["scenes"]:
@@ -648,7 +722,8 @@ async def retry_scene(job_id: str, idx: int, job: aiosqlite.Row = Depends(get_ow
 
     # Same reason as the checks above: refusing after the wipe would leave the
     # scene cleared with nothing running to refill it.
-    await _charge(job, [state["scenes"][idx]], f"Ponowienie sceny {idx + 1}")
+    targets = _retry_targets(state["scenes"], idx)
+    await _charge(job, [state["scenes"][i] for i in targets], f"Ponowienie sceny {idx + 1}")
 
     await job_state.reset_scene(job_id, idx)
     # The status reset alone would be enough for already_rendered(), but a
@@ -659,7 +734,7 @@ async def retry_scene(job_id: str, idx: int, job: aiosqlite.Row = Depends(get_ow
             os.remove(path)
 
     state = await job_state.load_state(job_id)
-    _start(job_id, job["user_id"], run_generation(job_id, state))
+    _start(job_id, job["user_id"], run_generation(job_id, state, only=set(targets)))
 
     return {"status": "generating", "idx": idx}
 

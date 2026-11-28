@@ -95,23 +95,46 @@ class Settings:
     #                   model on a different grid needs mapping, not passthrough.
     #   aspect_ratio    whether the endpoint declares an `aspect_ratio` field.
     #   extra           constant arguments always sent for this model.
+    #   end_frame       how to ask for a target last frame, or None when the
+    #                   model cannot (the UI greys the picker out, the API 400s):
+    #                     field        name of the end-image field
+    #                     endpoint     a different endpoint to call when an end
+    #                                  frame is set (None = same endpoint)
+    #                     start_field  what that endpoint calls the start image,
+    #                                  if not `image_url`
+    #                   Per-model because fal.ai has no common shape for it:
+    #                   Kling takes one extra field, Veo needs another endpoint
+    #                   with both image fields renamed (schemas checked 21.11.2026).
     model_params: dict[str, dict] = field(default_factory=lambda: {
         "wan": {
             "durations": [(5, "5"), (10, "10")],
             "aspect_ratio": False,
             "extra": {"resolution": "720p"},
+            "end_frame": None,
         },
         "kling-2.5-turbo": {
             "durations": [(5, "5"), (10, "10")],
             "aspect_ratio": False,
             "extra": {},
+            "end_frame": {"field": "tail_image_url", "endpoint": None, "start_field": None},
         },
         "veo-3.1-fast": {
             "durations": [(4, "4s"), (6, "6s"), (8, "8s")],
             "aspect_ratio": True,
-            "extra": {"resolution": "720p"},
+            # generate_audio defaults to true on fal.ai and bills $0.15/s instead
+            # of $0.10/s -- for a track stitch() strips with -an anyway.
+            "extra": {"resolution": "720p", "generate_audio": False},
+            "end_frame": {
+                "field": "last_frame_url",
+                "endpoint": "fal-ai/veo3.1/fast/first-last-frame-to-video",
+                "start_field": "first_frame_url",
+            },
         },
     })
+
+    def supports_end_frame(self, model: str) -> bool:
+        params = self.model_params.get(model)
+        return bool(params and params.get("end_frame"))
 
     # --- Credits and payments (Faza 3) ---
     # 1 credit = 1 US cent, integers only, so the ledger sums exactly.

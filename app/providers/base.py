@@ -29,8 +29,13 @@ class VideoProvider(Protocol):
         aspect_ratio: str,
         model: str,
         out_path: str,
+        end_image_path: str | None = None,
     ) -> str:
         """Generate a video clip from an image. Returns path to the output mp4.
+
+        `end_image_path`, when set, is the frame the clip must end on. Callers
+        only pass it for a model with settings.supports_end_frame() — the API
+        refuses the plan otherwise, so an implementation may treat it as given.
 
         The caller owns the filename (`out_path`) and guarantees its directory
         exists — a resume recognises a rendered scene by that path. Implementations

@@ -1,5 +1,92 @@
 # Changelog
 
+## [0.9.1] — 2026-11-22 — Planer zna klatkę końcową, „Ponów” tylko dla wybranej sceny, cache statyków
+
+- **Planer AI proponuje `end_image_index`** (roadmap 5.4, krok 2), ale tylko dla
+  modelu z `settings.supports_end_frame()` — dla Wana pole w ogóle nie trafia do
+  promptu, bo plan z nim i tak dostałby 400. `build_system_prompt(end_frames)`
+  dokłada regułę: odwołanie do wyglądu z innego zdjęcia → klatka końcowa, nie opis
+  słowny. `_sanitize_plan` odrzuca (nie przycina) indeks spoza zakresu, równy
+  `image_index` sceny albo niebędący liczbą — przycięty wskazałby zdjęcie, którego
+  nikt nie wybrał. Planer nie widzi zdjęć, więc działa tylko, gdy opis wprost mówi
+  „ze zdjęcia 2”
+- **„Ponów” na jednej scenie nie generuje już innych scen w `error`** (roadmap 1.4).
+  `generate_clips(only=...)` uruchamia tylko łańcuchy zawierające wskazane sceny;
+  `_retry_targets()` wyznacza scenę i jej niewygenerowane następniczki w łańcuchu.
+  Ta sama lista idzie do `_charge` i do `only=`. Przy okazji naprawione odwrotne
+  niedopłacenie: dotąd retry pobierał opłatę tylko za jedną scenę, a renderował też
+  sceny `pending` dalej w łańcuchu — za darmo
+- **`Cache-Control: no-cache` dla plików statycznych** (`RevalidatingStaticFiles` w
+  `app/main.py`). Starlette wysyła ETag bez `Cache-Control`, więc przeglądarka
+  zgadywała świeżość i po deployu trzymała stary `app.js`. Teraz każde wejście to
+  rewalidacja (304, gdy plik bez zmian). Endpointy z własnym nagłówkiem (zdjęcia
+  joba: `private, max-age=3600`) zachowują go
+- **„Kontynuuj poprzednią” nie nadpisuje już zdjęcia sceny.** Zaznaczenie
+  ustawiało `image_index` na zdjęcie poprzedniej sceny, a odznaczenie go nie
+  przywracało — po „Kontynuuj” → odznacz → „Płynne przejście” scena kończyła się
+  na własnym zdjęciu startowym. Teraz `image_index` kontynuacji pozostaje
+  nietknięty (pipeline go i tak ignoruje), a miniaturę wylicza `chainOriginImage()`
+  wstecz przez łańcuch. Skrót „Płynne przejście” jest włączony, gdy scena ma
+  klatkę końcową, a następna jest kontynuacją — bez warunku równości zdjęć, który
+  opierał się właśnie na tym nadpisywaniu
+- **Jedna lista „Start:” zamiast dwóch checkboxów.** „Kontynuuj poprzednią” (na
+  scenie N+1) i „Płynne przejście do sceny N+1” (na scenie N) zmieniały te same
+  pola z dwóch kart i było niejasne, czym się różnią. Teraz każda scena poza
+  pierwszą ma „Start:” = *własne zdjęcie* / *kontynuacja ruchu* / *płynne
+  przejście*; tryb jest wyliczany (`startModeOf`) z `chain_from_prev` i
+  `end_image_index` poprzedniej sceny, bez nowego pola. Przy płynnym przejściu
+  wybór „Przez zdjęcie:” ustawia punkt styku (klatkę końcową poprzedniej
+  sceny), a karta poprzedniej sceny tylko go pokazuje — jedno edytowalne pole
+  zamiast dwóch. Dla Wana opcja jest wyłączona z dopiskiem „(Kling/Veo)”
+- **Wybór modelu na górze formularza, domyślnie Kling.** Od 0.9.0 model decyduje,
+  jakie opcje mają sceny (klatka końcowa, płynne przejście), więc wybiera się go
+  przed układaniem scen, a nie po. Domyślny Kling zamiast Wana: tańszy z dwóch
+  modeli z płynnymi przejściami. Opcje listy pokazują cenę w kredytach za sekundę
+  i możliwości — dokładane w `app.js` z `GET /models`, który zwraca teraz też
+  `credits_per_s` (`credits.credit_rate`); ceny w USD wpisane na sztywno w
+  `index.html` zniknęły
+
+## [0.9.0] — 2026-11-22 — Klatka końcowa sceny i płynne przejście (roadmap 5.4)
+
+Feedback użytkownika: dwa zdjęcia (dziewczynka z kotem; ta sama dziewczynka w
+kimonie), w opisie sceny 1 „ląduje już ubrana w kimono z kolejnej sceny” — model
+wygenerował losową czerwoną sukienkę. Provider dostaje jeden obraz + tekst, więc
+odwołanie do innej sceny w opisie nic dla niego nie znaczy, a `chain_from_prev`
+przenosi wygląd tylko do przodu. Teraz scena może wskazać obraz, na którym ma się
+skończyć.
+
+- **Nowa kolumna `scenes.end_image_index`** (NULL = model sam decyduje, jak każda
+  scena sprzed 0.9.0). Przechodzi przez `load_state`, `save_scenes` i
+  `update_scene_fields`; `SceneItem` ma pole opcjonalne
+- **`model_params[*]["end_frame"]`** opisuje, jak dany model przyjmuje klatkę
+  końcową (sprawdzone w schematach OpenAPI fal.ai 21.11.2026): Kling — dodatkowe
+  pole `tail_image_url` na tym samym endpoincie; Veo — osobny endpoint
+  `first-last-frame-to-video` z polami `first_frame_url` / `last_frame_url` (bez
+  `image_url`, bo fal odrzuca nieznane pola); Wan — brak wsparcia.
+  `settings.supports_end_frame()` to jedyne źródło tej odpowiedzi
+- **`FalProvider._apply_end_frame()`** przerabia zapytanie według tego opisu i
+  zwraca endpoint. Nie modyfikuje `settings` (sprawdzone testem: dwa wywołania pod
+  rząd, argumenty porównane ze schematami fal.ai). `_translate_fal_error` ma
+  osobny komunikat dla odrzucenia obrazu końcowego przez filtr treści
+- **Walidacja `_assert_valid_end_frames`** w `POST /jobs`, `/scenes/sync` i
+  `/scenes/{idx}/update`: indeks w zakresie i model ze wsparciem, inaczej 400.
+  Odrzucamy zamiast ignorować — wygenerowanie sceny bez klatki końcowej to
+  dokładnie błąd, który naprawiamy, i użytkownik by za niego zapłacił
+- **`GET /models`** zwraca możliwości modeli dla UI — bez kopii w `app.js`
+  (por. tabela cen w 0.6.0)
+- **UI:** selektor „Koniec:” na karcie sceny; dla modelu bez wsparcia wyszarzony z
+  podpowiedzią, ale już ustawioną wartość da się wyczyścić. Skrót „Płynne przejście
+  do sceny N+1” ustawia klatkę końcową sceny N na zdjęcie N+1 i włącza
+  kontynuację na N+1 — stan wyliczany z tych trzech pól, bez osobnej flagi.
+  Miniatura takiej kontynuacji jest pełna i podpisana numerem zdjęcia
+- **`MockProvider`** przenika obraz startowy w końcowy, więc cały przepływ da się
+  sprawdzić bez kosztów
+- **Veo: `generate_audio: false`.** Domyślnie `true` na fal.ai — płaciliśmy $0.15/s
+  zamiast $0.10/s za ścieżkę, którą `stitch` wycina (`-an`)
+- Koszt sceny z klatką końcową bez zmian (cenniki fal.ai Kling i Veo)
+- Test na prawdziwych modelach: Veo trafia w klatkę końcową dokładnie, Kling
+  orientacyjnie (szczegóły w roadmapie 5.4)
+
 ## [0.8.0] — 2026-09-18 — Reczny plan scen jako domyslny tryb
 
 Planer LLM dostawal tylko liczbe zdjec i ogolny opis — nie widzial zdjec, wiec

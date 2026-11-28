@@ -14,6 +14,11 @@
   // How many source images the job has, per the API: `files` is empty after a
   // resume, so the image picker has to count from the server instead.
   let imageCount = 0;
+  // Model of the job open in the plan editor, and what each model can do (from
+  // GET /models, never a copy in this file — see 0.6.0 and the price table).
+  let jobModel = null;
+  let modelCaps = {};
+  const supportsEndFrame = m => !!modelCaps[m]?.end_frame;
   // Scenes as shown on the progress screen. Separate from currentScenes (the
   // plan editor's working copy) because this one carries status/error and is
   // refreshed by SSE rather than edited by the user.
@@ -263,11 +268,15 @@
   }
   planModeInputs.forEach(r => r.addEventListener('change', applyPlanMode));
   applyPlanMode();
+  // The end-frame picker depends on the model, so the draft cards follow it.
+  modelEl.addEventListener('change', () => renderDraft());
 
   function renderDraft() {
     renderSceneCards(draftScenesEl, draftScenes, {
       imageSrc: i => (files[i] ? fileUrl(files[i]) : ''),
       imageCount: files.length,
+      endFrame: supportsEndFrame(modelEl.value),
+      modelName: modelEl.value,
       onInput: updatePlanButton,
       onFieldChange: () => {},
       onStructureChange: () => { renderDraft(); updatePlanButton(); },
@@ -276,9 +285,10 @@
     // An image only reaches the film through a scene that starts from it;
     // a continuation starts from the previous clip's last frame instead.
     const used = new Set(draftScenes.filter(s => !s.chain_from_prev).map(s => s.image_index));
+    draftScenes.forEach(s => { if (s.end_image_index != null) used.add(s.end_image_index); });
     const unused = files.map((_, i) => i).filter(i => !used.has(i));
     draftWarning.textContent = unused.length
-      ? `Zdjecia ${unused.map(i => '#' + (i + 1)).join(', ')} nie startuja zadnej sceny i nie trafia do filmu.`
+      ? `Zdjecia ${unused.map(i => '#' + (i + 1)).join(', ')} nie startuja ani nie koncza zadnej sceny i nie trafia do filmu.`
       : '';
     draftWarning.classList.toggle('hidden', !unused.length);
   }
@@ -337,6 +347,7 @@
       if (!res.ok) throw new Error(await errText(res));
       const data = await res.json();
       jobId = data.job_id;
+      jobModel = modelEl.value;
 
       connectSSE();
       if (manual) {
@@ -469,6 +480,8 @@
     renderSceneCards(scenesList, currentScenes, {
       imageSrc: sceneImageSrc,
       imageCount: files.length || imageCount,
+      endFrame: supportsEndFrame(jobModel),
+      modelName: jobModel,
       onFieldChange: i => { recalcDuration(); syncScenesToBackend(i); },
       // chain_from_prev changes how scenes group into chains, so it goes through
       // /scenes/sync like add/remove; /scenes/{idx}/update is per-field only.
@@ -481,22 +494,48 @@
    * editor (synced). Edits mutate `scenes` in place; `opts` says what else to do:
    *   imageSrc(i)          thumbnail URL for image i
    *   imageCount           options in the image picker
+   *   endFrame             whether the model takes a target last frame
+   *   modelName            for the hint when it does not
    *   onInput()            optional, on every keystroke in a description
    *   onFieldChange(i)     a field of scene i changed (text, duration, image)
    *   onStructureChange()  scenes added/removed or chaining changed; re-render
    */
+  /**
+   * The upload a continuation visibly grows out of: walk back through the chain
+   * to the last known picture — an end frame, or the chain head's own image.
+   * Derived, never written into image_index: a continuation's own image_index is
+   * unused while it is chained and must survive unticking "Kontynuuj".
+   */
+  function chainOriginImage(scenes, i) {
+    while (i > 0 && scenes[i].chain_from_prev) {
+      if (scenes[i - 1].end_image_index != null) return scenes[i - 1].end_image_index;
+      i--;
+    }
+    return scenes[i].image_index;
+  }
+
   function renderSceneCards(container, scenes, opts) {
     container.innerHTML = '';
 
     scenes.forEach((s, i) => {
-      const card = document.createElement('div');
-      card.className = 'scene-card' + (s.chain_from_prev ? ' chained' : '');
+      // A continuation after a scene with an end frame starts on a KNOWN picture:
+      // the previous clip ends on that image by construction. Read it from the
+      // previous scene, not from this one's image_index (unused while chained).
+      const fromEnd = s.chain_from_prev && i > 0 && scenes[i - 1].end_image_index != null
+        ? scenes[i - 1].end_image_index : null;
 
-      // A continuation starts from the previous clip's last frame, not from its
-      // image_index — show that instead of a picture that will not be used.
+      const card = document.createElement('div');
+      card.className = 'scene-card'
+        + (s.chain_from_prev ? ' chained' : '')
+        + (fromEnd != null ? ' from-end' : '');
+
+      // A plain continuation starts from the previous clip's last frame, which
+      // nobody has seen yet — so it shows the shot it grows out of, greyed out.
       const img = document.createElement('img');
-      img.src = opts.imageSrc(s.image_index);
-      img.title = s.chain_from_prev ? `Start z ostatniej klatki sceny ${i}` : '';
+      img.src = opts.imageSrc(s.chain_from_prev ? chainOriginImage(scenes, i) : s.image_index);
+      img.title = fromEnd != null
+        ? `Start z ostatniej klatki sceny ${i} = zdjecie #${fromEnd + 1}`
+        : s.chain_from_prev ? `Start z ostatniej klatki sceny ${i}` : '';
 
       const info = document.createElement('div');
       info.className = 'scene-info';
@@ -504,7 +543,8 @@
       const idx = document.createElement('div');
       idx.className = 'scene-idx';
       const label = document.createElement('span');
-      label.textContent = `Scena ${i + 1}` + (s.chain_from_prev ? ' (kontynuacja)' : '');
+      label.textContent = `Scena ${i + 1}`
+        + (!s.chain_from_prev ? '' : i > 0 && scenes[i - 1].end_image_index != null ? ' (plynne przejscie)' : ' (kontynuacja)');
       idx.appendChild(label);
 
       if (scenes.length > 1) {
@@ -547,47 +587,46 @@
       controls.appendChild(durLabel);
       controls.appendChild(durSel);
 
-      if (s.chain_from_prev) {
+      // Scene 0 has nothing to continue from, so it only ever has its own image.
+      const mode = i > 0 ? startModeOf(scenes, i) : 'own';
+      if (i > 0) renderStartModeControl(controls, scenes, i, opts, mode);
+
+      if (mode === 'cont') {
         const hint = document.createElement('span');
         hint.className = 'scene-chain-hint';
-        hint.textContent = `start z ostatniej klatki sceny ${i}`;
+        hint.textContent = `ruch z ostatniej klatki sceny ${i}`;
         controls.appendChild(hint);
       } else {
+        // 'own': the image this scene starts on. 'smooth': the meeting point —
+        // the image scene i-1 ends on, which is where this scene then starts.
+        // Same picker, different field; that is the point of the shortcut.
+        const smooth = mode === 'smooth';
         const imgLabel = document.createElement('label');
-        imgLabel.textContent = 'Zdjecie:';
+        imgLabel.textContent = smooth ? 'Przez zdjecie:' : 'Zdjecie:';
         const imgSel = document.createElement('select');
+        const current = smooth ? scenes[i - 1].end_image_index : s.image_index;
         for (let fi = 0; fi < opts.imageCount; fi++) {
           const opt = document.createElement('option');
           opt.value = fi; opt.textContent = `#${fi + 1}`;
-          if (fi === s.image_index) opt.selected = true;
+          if (fi === current) opt.selected = true;
           imgSel.appendChild(opt);
         }
         imgSel.addEventListener('change', () => {
-          s.image_index = parseInt(imgSel.value);
-          img.src = opts.imageSrc(s.image_index);
-          opts.onFieldChange(i);
+          const v = parseInt(imgSel.value);
+          if (smooth) {
+            scenes[i - 1].end_image_index = v;
+            opts.onStructureChange();  // scene i-1's card shows it too
+          } else {
+            s.image_index = v;
+            img.src = opts.imageSrc(v);
+            opts.onFieldChange(i);
+          }
         });
         controls.appendChild(imgLabel);
         controls.appendChild(imgSel);
       }
 
-      if (i > 0) {
-        const chainLabel = document.createElement('label');
-        chainLabel.className = 'scene-chain';
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = !!s.chain_from_prev;
-        cb.addEventListener('change', () => {
-          s.chain_from_prev = cb.checked;
-          // Ignored by the pipeline for a continuation, but keeps the thumbnail
-          // meaningful: the shot this scene grows out of.
-          if (cb.checked) s.image_index = scenes[i - 1].image_index;
-          opts.onStructureChange();
-        });
-        chainLabel.appendChild(cb);
-        chainLabel.appendChild(document.createTextNode(' Kontynuuj poprzednia'));
-        controls.appendChild(chainLabel);
-      }
+      renderEndFrameControls(controls, scenes, i, opts);
 
       const addCont = document.createElement('button');
       addCont.className = 'btn-link scene-add-cont';
@@ -609,6 +648,114 @@
     });
   }
 
+  /**
+   * How scene i (i > 0) starts. Not a stored field — derived from two that are:
+   *   'own'    chain_from_prev=false: from its own image (a crossfade cut before it)
+   *   'cont'   chained, scene i-1 has no end frame: from the previous clip's last
+   *            frame, wherever that clip happened to end
+   *   'smooth' chained, scene i-1 has an end frame: the previous clip ends on a
+   *            chosen image and this one carries on from exactly there
+   * A stored mode could disagree with the fields the pipeline actually reads.
+   */
+  function startModeOf(scenes, i) {
+    if (!scenes[i].chain_from_prev) return 'own';
+    return scenes[i - 1].end_image_index != null ? 'smooth' : 'cont';
+  }
+
+  /** The "Start:" select on scene i (i > 0): writes the two fields startModeOf reads. */
+  function renderStartModeControl(controls, scenes, i, opts, mode) {
+    const s = scenes[i];
+    const prev = scenes[i - 1];
+    const label = document.createElement('label');
+    label.textContent = 'Start:';
+    const sel = document.createElement('select');
+    const choices = [
+      ['own', 'wlasne zdjecie', 'Scena startuje od wybranego zdjecia; przenikanie po poprzedniej scenie'],
+      ['cont', 'kontynuacja ruchu', `Ruch plynie dalej od ostatniej klatki sceny ${i}, bez ciecia. Wyglad niesie sie tylko do przodu`],
+      ['smooth', 'plynne przejscie', `Scena ${i} konczy sie na wybranym zdjeciu, a ta startuje dokladnie z tej klatki`],
+    ];
+    for (const [value, text, title] of choices) {
+      const opt = document.createElement('option');
+      opt.value = value; opt.textContent = text; opt.title = title;
+      if (value === mode) opt.selected = true;
+      // Needs an end frame on the previous scene. Disabled for a model without
+      // one, but a plan already in this state keeps showing it (in red) so the
+      // user can see what to change.
+      if (value === 'smooth' && !opts.endFrame) {
+        opt.disabled = true;
+        opt.textContent += ' (Kling/Veo)';
+      }
+      sel.appendChild(opt);
+    }
+    if (mode === 'smooth' && !opts.endFrame) {
+      sel.classList.add('invalid');
+      sel.title = `Model ${opts.modelName} nie obsluguje klatki koncowej — wybierz Kling lub Veo`;
+    }
+    sel.addEventListener('change', () => {
+      // s.image_index is never written here: unused while chained, and it is
+      // what 'own' falls back to. 'smooth' proposes it as the meeting point.
+      if (sel.value === 'own') {
+        s.chain_from_prev = false;
+        prev.end_image_index = null;
+      } else if (sel.value === 'cont') {
+        s.chain_from_prev = true;
+        prev.end_image_index = null;  // otherwise this would read back as 'smooth'
+      } else {
+        s.chain_from_prev = true;
+        prev.end_image_index ??= s.image_index;
+      }
+      opts.onStructureChange();
+    });
+    controls.appendChild(label);
+    controls.appendChild(sel);
+  }
+
+  /**
+   * "Koniec:" picker for scene i. When scene i+1 is a smooth transition its
+   * card owns this value ("Przez zdjecie:"), so here it is only shown — two
+   * editable pickers for one field is what made the old checkboxes confusing.
+   */
+  function renderEndFrameControls(controls, scenes, i, opts) {
+    const s = scenes[i];
+    const next = scenes[i + 1];
+    const hasEnd = s.end_image_index != null;
+
+    if (next && startModeOf(scenes, i + 1) === 'smooth') {
+      const hint = document.createElement('span');
+      hint.className = 'scene-chain-hint';
+      hint.textContent = `koniec: zdjecie #${s.end_image_index + 1} → plynnie w scene ${i + 2}`;
+      controls.appendChild(hint);
+      return;
+    }
+
+    const endLabel = document.createElement('label');
+    endLabel.textContent = 'Koniec:';
+    const endSel = document.createElement('select');
+    const none = document.createElement('option');
+    none.value = ''; none.textContent = 'dowolny';
+    endSel.appendChild(none);
+    for (let fi = 0; fi < opts.imageCount; fi++) {
+      const opt = document.createElement('option');
+      opt.value = fi; opt.textContent = `#${fi + 1}`;
+      if (fi === s.end_image_index) opt.selected = true;
+      endSel.appendChild(opt);
+    }
+    // Unsupported model: greyed out — but a value already set stays clearable,
+    // or the user would be stuck with a plan the API refuses.
+    if (!opts.endFrame) {
+      endSel.disabled = !hasEnd;
+      endSel.title = `Model ${opts.modelName} nie obsluguje klatki koncowej — wybierz Kling lub Veo`;
+      endLabel.title = endSel.title;
+      if (hasEnd) endSel.classList.add('invalid');
+    }
+    endSel.addEventListener('change', () => {
+      s.end_image_index = endSel.value === '' ? null : parseInt(endSel.value);
+      opts.onStructureChange();
+    });
+    controls.appendChild(endLabel);
+    controls.appendChild(endSel);
+  }
+
   btnAddScene.addEventListener('click', () => {
     const newScene = {
       image_index: 0,
@@ -628,6 +775,8 @@
     fd.append('sub_prompt', s.sub_prompt);
     fd.append('duration_s', s.duration_s);
     fd.append('image_index', s.image_index);
+    // Omitted to clear: FormData has no null, and '' is not an int.
+    if (s.end_image_index != null) fd.append('end_image_index', s.end_image_index);
     try {
       const res = await apiFetch(`/jobs/${jobId}/scenes/${idx}/update`, { method: 'POST', body: fd });
       // Until 0.6.0 this response was discarded and the UI showed its own sum.
@@ -923,6 +1072,7 @@
     }
 
     imageCount = detail.image_count;
+    jobModel = detail.model;
     // Narrowed to the plan-editor shape: /scenes/sync rejects the extra
     // status/clip_path fields the DB rows carry.
     currentScenes = detail.scenes.map(sc => ({
@@ -930,6 +1080,7 @@
       sub_prompt: sc.sub_prompt,
       duration_s: sc.duration_s,
       chain_from_prev: !!sc.chain_from_prev,
+      end_image_index: sc.end_image_index ?? null,
     }));
 
     // Subscribe before asking the server to start, so no early event is missed.
@@ -1367,6 +1518,34 @@
     purchase: 'Zakup', usage: 'Zuzycie', refund: 'Zwrot', bonus: 'Bonus',
   };
 
+  async function loadModelCaps() {
+    try {
+      const res = await apiFetch('/models');
+      if (res.ok) modelCaps = (await res.json()).models;
+    } catch (_) {}
+    decorateModelOptions();
+  }
+
+  /**
+   * Append price and capabilities to each model's name in the picker, from
+   * GET /models — the option text in index.html is only the name. Re-runnable:
+   * the bare name is kept in data-name on first pass.
+   */
+  function decorateModelOptions() {
+    for (const opt of modelEl.options) {
+      opt.dataset.name ??= opt.textContent;
+      const caps = modelCaps[opt.value];
+      if (!caps) continue;  // /models failed: the bare name still works
+      // Each part only when present: a backend older than this script (the dev
+      // container does not reload Python) sends no credits_per_s, and the
+      // label must not read "undefined kr/s".
+      const parts = [];
+      if (Number.isFinite(caps.credits_per_s)) parts.push(`${caps.credits_per_s} kr/s`);
+      parts.push(caps.end_frame ? 'plynne przejscia' : 'bez plynnych przejsc');
+      opt.textContent = `${opt.dataset.name} — ${parts.join(' · ')}`;
+    }
+  }
+
   async function refreshBalance() {
     try {
       const res = await apiFetch('/auth/me');
@@ -1495,6 +1674,7 @@
         currentUser = await res.json();
         userEmail.textContent = currentUser.email;
         setBalance(currentUser.credit_balance);
+        await loadModelCaps();
 
         // Back from Checkout. The webhook that grants the credits can arrive
         // after this redirect, so the credits screen is more honest than a
