@@ -1536,8 +1536,13 @@
       opt.dataset.name ??= opt.textContent;
       const caps = modelCaps[opt.value];
       if (!caps) continue;  // /models failed: the bare name still works
-      const extra = caps.end_frame ? 'plynne przejscia' : 'bez plynnych przejsc';
-      opt.textContent = `${opt.dataset.name} — ${caps.credits_per_s} kr/s · ${extra}`;
+      // Each part only when present: a backend older than this script (the dev
+      // container does not reload Python) sends no credits_per_s, and the
+      // label must not read "undefined kr/s".
+      const parts = [];
+      if (Number.isFinite(caps.credits_per_s)) parts.push(`${caps.credits_per_s} kr/s`);
+      parts.push(caps.end_frame ? 'plynne przejscia' : 'bez plynnych przejsc');
+      opt.textContent = `${opt.dataset.name} — ${parts.join(' · ')}`;
     }
   }
 

@@ -32,6 +32,9 @@ textarea { min-height: 80px; resize: vertical; }
   position: absolute; top: -6px; right: -6px; width: 20px; height: 20px;
   background: #e74c3c; color: #fff; border: none; border-radius: 50%;
   font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center;
+  /* The global `button` rule's 10px 24px padding does not fit in 20px: with
+     border-box the padding wins over width and stretched the circle to an oval. */
+  padding: 0; line-height: 1;
 }
 
 .row { display: flex; gap: 12px; }
