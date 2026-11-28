@@ -10,7 +10,7 @@ together with FFmpeg into a single file with smooth transitions.
 The project is a working proof of concept evolving towards an MVP: it has user
 accounts, a credit system with Stripe payments, an admin panel, resumable
 generation after interruptions and automatic data cleanup. Current version:
-**0.8.0** — release history in [`docs/changelog.md`](docs/changelog.md)
+**0.9.1** — release history in [`docs/changelog.md`](docs/changelog.md)
 (in Polish).
 
 ---
@@ -35,16 +35,27 @@ generation after interruptions and automatic data cleanup. Current version:
 
 ## Features
 
+- **Model picked first** (Kling by default). The model decides which options a
+  scene has, so the list shows its price in credits per second and what it
+  supports.
 - **Two scene-planning modes**
   - *manual* (default) — one scene card per photo: motion description, duration,
-    chaining to the previous scene; an optional style appended to every scene,
+    how the scene starts; an optional style appended to every scene,
   - *AI* — an LLM splits the film description into scenes, and the user reviews
     and edits the plan before generation.
-- **Last-frame chaining** — the last frame of clip N becomes the input image of
-  clip N+1, preserving motion continuity between scenes.
+- **How each scene starts** (the "Start:" select, from scene 2 on):
+  - *own photo* — an independent clip, crossfaded with the previous scene,
+  - *motion continuation* (last-frame chaining) — the previous clip's last frame
+    becomes the input image, with a hard cut and no transition,
+  - *smooth transition* — the previous scene ends on a chosen photo and the next
+    one starts from it (Kling and Veo only).
+- **Scene end frame** — a clip can end on a chosen photo (Veo hits it exactly,
+  Kling treats it as guidance). The AI planner proposes one itself when the
+  description refers to the look of another photo.
 - **Real-time progress** via Server-Sent Events.
 - **Failure resilience** — job state stored in SQLite, resuming after a container
-  restart without paying again for finished clips, per-scene retry, timeouts and
+  restart without paying again for finished clips, per-scene retry (together
+  with its unrendered continuations, leaving other scenes alone), timeouts and
   readable provider errors.
 - **Passwordless login** — magic link sent by e-mail (Resend), session kept in an
   HMAC-signed `httpOnly` cookie.
@@ -76,8 +87,8 @@ generation after interruptions and automatic data cleanup. Current version:
 2. **Plan** — in manual mode the plan arrives together with the upload; in AI
    mode the planner (OpenAI `gpt-4o-mini` → Anthropic Claude Sonnet 4 →
    algorithmic fallback) produces the scene list. LLM plans are sanitized
-   (allowed durations, image index range), because they directly affect the
-   price.
+   (allowed durations, image index range, an end frame only for a model that
+   supports one), because they directly affect the price.
 3. **Generation** — scenes are grouped into chains. Chains run in parallel
    (`SEMAPHORE_LIMIT`), scenes within a chain run sequentially, since each needs
    the previous clip's last frame. Every clip is persisted as soon as it is
@@ -200,11 +211,16 @@ The application **refuses to start** with unsafe combinations of settings:
 `CREDIT_MARGIN` — there is no second price table that could drift from the
 provider's pricing.
 
-| Model | fal.ai endpoint | fal.ai cost | Credits / s (margin 2.0) | 3-min video (fal.ai cost) |
-|---|---|---|---|---|
-| Wan 2.5 | `fal-ai/wan-25-preview/image-to-video` | $0.05/s | 10 | ~$9 |
-| Kling 2.5 Turbo Pro | `fal-ai/kling-video/v2.5-turbo/pro/image-to-video` | $0.07/s | 14 | ~$13 |
-| Veo 3.1 Fast | `fal-ai/veo3.1/fast/image-to-video` | $0.10/s | 20 | ~$18 |
+| Model | fal.ai endpoint | fal.ai cost | Credits / s (margin 2.0) | 3-min video (fal.ai cost) | End frame |
+|---|---|---|---|---|---|
+| Wan 2.5 | `fal-ai/wan-25-preview/image-to-video` | $0.05/s | 10 | ~$9 | — |
+| Kling 2.5 Turbo Pro (default) | `fal-ai/kling-video/v2.5-turbo/pro/image-to-video` | $0.07/s | 14 | ~$13 | guidance (`tail_image_url`) |
+| Veo 3.1 Fast | `fal-ai/veo3.1/fast/image-to-video` | $0.10/s | 20 | ~$18 | exact (`first-last-frame-to-video`) |
+
+Model capabilities are described in one place, `model_params` in
+`app/config.py`. The frontend reads them from `GET /models` and keeps no copy
+of its own. A scene with an end frame on a model that does not support one is
+rejected with `400`; it is never silently rendered without it.
 
 Scenes are 5 or 10 seconds long. Veo only accepts 4/6/8 s, so the duration is
 mapped to the nearest allowed value (never longer than planned).
@@ -237,6 +253,7 @@ someone else's `job_id`, so identifiers cannot be enumerated.
 
 | Method | Path | Description |
 |---|---|---|
+| `GET` | `/models` | Model capabilities (`end_frame`) and the `credits_per_s` rate |
 | `POST` | `/jobs` | Upload photos + model + plan mode (`manual` with a scene list, or `auto`) |
 | `GET` | `/jobs` | The user's videos |
 | `GET` | `/jobs/{id}` | Job status and scene list |
@@ -245,7 +262,7 @@ someone else's `job_id`, so identifiers cannot be enumerated.
 | `POST` | `/jobs/{id}/scenes/sync` | Replaces the scene list (add, remove, reorder, chains) |
 | `POST` | `/jobs/{id}/scenes/{idx}/update` | Edits a single scene |
 | `POST` | `/jobs/{id}/generate` | Accepts the plan, reserves credits and starts generation |
-| `POST` | `/jobs/{id}/scenes/{idx}/retry` | Retries generation of a single scene |
+| `POST` | `/jobs/{id}/scenes/{idx}/retry` | Retries a failed scene and its unrendered continuations |
 | `POST` | `/jobs/{id}/resume` | Resumes an interrupted job from the right stage |
 | `GET` | `/jobs/{id}/events` | SSE progress stream |
 | `GET` | `/jobs/{id}/thumbnail` | Job thumbnail |

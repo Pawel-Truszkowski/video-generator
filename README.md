@@ -10,7 +10,7 @@ w jeden plik z płynnymi przejściami.
 Projekt jest działającym proof-of-concept rozwijanym w stronę MVP: ma konta
 użytkowników, system kredytowy z płatnościami Stripe, panel administratora,
 wznawianie przerwanych generacji i automatyczne czyszczenie danych. Aktualna
-wersja: **0.8.0** — historia zmian w [`docs/changelog.md`](docs/changelog.md).
+wersja: **0.9.1** — historia zmian w [`docs/changelog.md`](docs/changelog.md).
 
 ---
 
@@ -34,16 +34,27 @@ wersja: **0.8.0** — historia zmian w [`docs/changelog.md`](docs/changelog.md).
 
 ## Funkcje
 
+- **Wybór modelu na początku** (domyślnie Kling) — model decyduje, jakie opcje
+  mają sceny, więc lista pokazuje przy nim cenę w kredytach za sekundę
+  i możliwości.
 - **Dwa tryby planowania scen**
   - *ręczny* (domyślny) — karta sceny dla każdego zdjęcia: opis ruchu, długość,
-    łączenie z poprzednią sceną; opcjonalny styl doklejany do każdej sceny,
+    sposób startu; opcjonalny styl doklejany do każdej sceny,
   - *AI* — LLM dzieli opis filmu na sceny, a użytkownik zatwierdza i edytuje plan
     przed generacją.
-- **Last-frame chaining** — ostatnia klatka klipu N staje się obrazem wejściowym
-  klipu N+1, co zachowuje ciągłość ruchu między scenami.
+- **Start każdej sceny** (lista „Start:” od sceny 2):
+  - *własne zdjęcie* — niezależny klip, przenikanie z poprzednią sceną,
+  - *kontynuacja ruchu* (last-frame chaining) — ostatnia klatka poprzedniego
+    klipu staje się obrazem wejściowym, twarde cięcie bez przejścia,
+  - *płynne przejście* — poprzednia scena kończy się na wybranym zdjęciu,
+    a następna rusza z niego (tylko Kling i Veo).
+- **Klatka końcowa sceny** — klip może się kończyć na wskazanym zdjęciu
+  (Veo trafia w nie dokładnie, Kling traktuje je jako wskazówkę). Planer AI
+  proponuje ją sam, gdy opis odwołuje się do wyglądu z innego zdjęcia.
 - **Postęp w czasie rzeczywistym** przez Server-Sent Events.
 - **Odporność na awarie** — stan jobów w SQLite, wznawianie po restarcie
-  kontenera bez ponownego płacenia za gotowe klipy, ponawianie pojedynczej sceny,
+  kontenera bez ponownego płacenia za gotowe klipy, ponawianie pojedynczej sceny
+  (razem z jej niewygenerowanymi kontynuacjami, bez ruszania innych scen),
   timeouty i czytelne błędy providera.
 - **Logowanie bez hasła** — magic link wysyłany e-mailem (Resend), sesja
   w podpisanym HMAC ciasteczku `httpOnly`.
@@ -76,7 +87,8 @@ wersja: **0.8.0** — historia zmian w [`docs/changelog.md`](docs/changelog.md).
 2. **Plan** — w trybie ręcznym plan przychodzi razem z uploadem; w trybie AI
    planer (OpenAI `gpt-4o-mini` → Anthropic Claude Sonnet 4 → algorytmiczny
    fallback) tworzy listę scen. Plan LLM jest sanityzowany (dozwolone długości,
-   zakres indeksów zdjęć), bo wpływa bezpośrednio na cenę.
+   zakres indeksów zdjęć, klatka końcowa tylko dla modelu, który ją obsługuje),
+   bo wpływa bezpośrednio na cenę.
 3. **Generacja** — sceny są grupowane w łańcuchy. Łańcuchy biegną równolegle
    (`SEMAPHORE_LIMIT`), sceny wewnątrz łańcucha sekwencyjnie, bo każda potrzebuje
    ostatniej klatki poprzedniej. Każdy klip jest zapisywany od razu po
@@ -197,11 +209,16 @@ Aplikacja **odmawia startu** przy niebezpiecznych kombinacjach ustawień:
 i `CREDIT_MARGIN` — nie istnieje druga tabela cen, która mogłaby się rozjechać
 z cennikiem providera.
 
-| Model | Endpoint fal.ai | Koszt fal.ai | Kredyty / s (marża 2.0) | Film 3 min (koszt fal.ai) |
-|---|---|---|---|---|
-| Wan 2.5 | `fal-ai/wan-25-preview/image-to-video` | $0.05/s | 10 | ~$9 |
-| Kling 2.5 Turbo Pro | `fal-ai/kling-video/v2.5-turbo/pro/image-to-video` | $0.07/s | 14 | ~$13 |
-| Veo 3.1 Fast | `fal-ai/veo3.1/fast/image-to-video` | $0.10/s | 20 | ~$18 |
+| Model | Endpoint fal.ai | Koszt fal.ai | Kredyty / s (marża 2.0) | Film 3 min (koszt fal.ai) | Klatka końcowa |
+|---|---|---|---|---|---|
+| Wan 2.5 | `fal-ai/wan-25-preview/image-to-video` | $0.05/s | 10 | ~$9 | — |
+| Kling 2.5 Turbo Pro (domyślny) | `fal-ai/kling-video/v2.5-turbo/pro/image-to-video` | $0.07/s | 14 | ~$13 | wskazówka (`tail_image_url`) |
+| Veo 3.1 Fast | `fal-ai/veo3.1/fast/image-to-video` | $0.10/s | 20 | ~$18 | dokładna (`first-last-frame-to-video`) |
+
+Możliwości modeli są opisane w jednym miejscu, `model_params` w `app/config.py`.
+Frontend pobiera je z `GET /models` i nie trzyma własnej kopii. Scena z klatką
+końcową dla modelu bez jej obsługi dostaje `400`, nigdy nie jest po cichu
+generowana bez niej.
 
 Sceny mają długość 5 lub 10 s. Veo przyjmuje tylko 4/6/8 s, więc długość jest
 mapowana na najbliższą dozwoloną wartość (nigdy dłuższą niż zaplanowana).
@@ -234,6 +251,7 @@ zwracają **404** (nie 403), żeby identyfikatorów nie dało się enumerować.
 
 | Metoda | Ścieżka | Opis |
 |---|---|---|
+| `GET` | `/models` | Możliwości modeli (`end_frame`) i stawka `credits_per_s` |
 | `POST` | `/jobs` | Upload zdjęć + model + tryb planu (`manual` z listą scen lub `auto`) |
 | `GET` | `/jobs` | Lista filmów użytkownika |
 | `GET` | `/jobs/{id}` | Status joba i lista scen |
@@ -242,7 +260,7 @@ zwracają **404** (nie 403), żeby identyfikatorów nie dało się enumerować.
 | `POST` | `/jobs/{id}/scenes/sync` | Zastępuje listę scen (dodawanie, usuwanie, kolejność, łańcuchy) |
 | `POST` | `/jobs/{id}/scenes/{idx}/update` | Edycja pojedynczej sceny |
 | `POST` | `/jobs/{id}/generate` | Akceptuje plan, rezerwuje kredyty i startuje generację |
-| `POST` | `/jobs/{id}/scenes/{idx}/retry` | Ponawia generację jednej sceny |
+| `POST` | `/jobs/{id}/scenes/{idx}/retry` | Ponawia scenę w błędzie i jej niewygenerowane kontynuacje |
 | `POST` | `/jobs/{id}/resume` | Wznawia przerwany job od właściwego etapu |
 | `GET` | `/jobs/{id}/events` | Strumień SSE z postępem |
 | `GET` | `/jobs/{id}/thumbnail` | Miniatura joba |
