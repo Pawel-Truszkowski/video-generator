@@ -543,7 +543,8 @@
       const idx = document.createElement('div');
       idx.className = 'scene-idx';
       const label = document.createElement('span');
-      label.textContent = `Scena ${i + 1}` + (s.chain_from_prev ? ' (kontynuacja)' : '');
+      label.textContent = `Scena ${i + 1}`
+        + (!s.chain_from_prev ? '' : i > 0 && scenes[i - 1].end_image_index != null ? ' (plynne przejscie)' : ' (kontynuacja)');
       idx.appendChild(label);
 
       if (scenes.length > 1) {
@@ -586,48 +587,43 @@
       controls.appendChild(durLabel);
       controls.appendChild(durSel);
 
-      if (s.chain_from_prev) {
+      // Scene 0 has nothing to continue from, so it only ever has its own image.
+      const mode = i > 0 ? startModeOf(scenes, i) : 'own';
+      if (i > 0) renderStartModeControl(controls, scenes, i, opts, mode);
+
+      if (mode === 'cont') {
         const hint = document.createElement('span');
         hint.className = 'scene-chain-hint';
-        hint.textContent = fromEnd != null
-          ? `start z ostatniej klatki sceny ${i} (zdjecie #${fromEnd + 1})`
-          : `start z ostatniej klatki sceny ${i}`;
+        hint.textContent = `ruch z ostatniej klatki sceny ${i}`;
         controls.appendChild(hint);
       } else {
+        // 'own': the image this scene starts on. 'smooth': the meeting point —
+        // the image scene i-1 ends on, which is where this scene then starts.
+        // Same picker, different field; that is the point of the shortcut.
+        const smooth = mode === 'smooth';
         const imgLabel = document.createElement('label');
-        imgLabel.textContent = 'Zdjecie:';
+        imgLabel.textContent = smooth ? 'Przez zdjecie:' : 'Zdjecie:';
         const imgSel = document.createElement('select');
+        const current = smooth ? scenes[i - 1].end_image_index : s.image_index;
         for (let fi = 0; fi < opts.imageCount; fi++) {
           const opt = document.createElement('option');
           opt.value = fi; opt.textContent = `#${fi + 1}`;
-          if (fi === s.image_index) opt.selected = true;
+          if (fi === current) opt.selected = true;
           imgSel.appendChild(opt);
         }
         imgSel.addEventListener('change', () => {
-          s.image_index = parseInt(imgSel.value);
-          img.src = opts.imageSrc(s.image_index);
-          opts.onFieldChange(i);
+          const v = parseInt(imgSel.value);
+          if (smooth) {
+            scenes[i - 1].end_image_index = v;
+            opts.onStructureChange();  // scene i-1's card shows it too
+          } else {
+            s.image_index = v;
+            img.src = opts.imageSrc(v);
+            opts.onFieldChange(i);
+          }
         });
         controls.appendChild(imgLabel);
         controls.appendChild(imgSel);
-      }
-
-      if (i > 0) {
-        const chainLabel = document.createElement('label');
-        chainLabel.className = 'scene-chain';
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = !!s.chain_from_prev;
-        cb.addEventListener('change', () => {
-          // image_index is left alone: unused while chained, and it is what the
-          // scene falls back to when unticked (until 0.9.1 it was overwritten
-          // with the previous scene's image and lost).
-          s.chain_from_prev = cb.checked;
-          opts.onStructureChange();
-        });
-        chainLabel.appendChild(cb);
-        chainLabel.appendChild(document.createTextNode(' Kontynuuj poprzednia'));
-        controls.appendChild(chainLabel);
       }
 
       renderEndFrameControls(controls, scenes, i, opts);
@@ -653,17 +649,84 @@
   }
 
   /**
-   * "Koniec:" picker plus the "plynne przejscie" shortcut for scene i.
-   *
-   * The shortcut is not a stored field: it is ON exactly when scene i ends on a
-   * chosen image and scene i+1 continues from it — two facts the plan already
-   * holds, so a third copy could only disagree with them. Ticking it picks
-   * scene i+1's own image as the end frame unless one is already chosen.
+   * How scene i (i > 0) starts. Not a stored field — derived from two that are:
+   *   'own'    chain_from_prev=false: from its own image (a crossfade cut before it)
+   *   'cont'   chained, scene i-1 has no end frame: from the previous clip's last
+   *            frame, wherever that clip happened to end
+   *   'smooth' chained, scene i-1 has an end frame: the previous clip ends on a
+   *            chosen image and this one carries on from exactly there
+   * A stored mode could disagree with the fields the pipeline actually reads.
+   */
+  function startModeOf(scenes, i) {
+    if (!scenes[i].chain_from_prev) return 'own';
+    return scenes[i - 1].end_image_index != null ? 'smooth' : 'cont';
+  }
+
+  /** The "Start:" select on scene i (i > 0): writes the two fields startModeOf reads. */
+  function renderStartModeControl(controls, scenes, i, opts, mode) {
+    const s = scenes[i];
+    const prev = scenes[i - 1];
+    const label = document.createElement('label');
+    label.textContent = 'Start:';
+    const sel = document.createElement('select');
+    const choices = [
+      ['own', 'wlasne zdjecie', 'Scena startuje od wybranego zdjecia; przenikanie po poprzedniej scenie'],
+      ['cont', 'kontynuacja ruchu', `Ruch plynie dalej od ostatniej klatki sceny ${i}, bez ciecia. Wyglad niesie sie tylko do przodu`],
+      ['smooth', 'plynne przejscie', `Scena ${i} konczy sie na wybranym zdjeciu, a ta startuje dokladnie z tej klatki`],
+    ];
+    for (const [value, text, title] of choices) {
+      const opt = document.createElement('option');
+      opt.value = value; opt.textContent = text; opt.title = title;
+      if (value === mode) opt.selected = true;
+      // Needs an end frame on the previous scene. Disabled for a model without
+      // one, but a plan already in this state keeps showing it (in red) so the
+      // user can see what to change.
+      if (value === 'smooth' && !opts.endFrame) {
+        opt.disabled = true;
+        opt.textContent += ' (Kling/Veo)';
+      }
+      sel.appendChild(opt);
+    }
+    if (mode === 'smooth' && !opts.endFrame) {
+      sel.classList.add('invalid');
+      sel.title = `Model ${opts.modelName} nie obsluguje klatki koncowej — wybierz Kling lub Veo`;
+    }
+    sel.addEventListener('change', () => {
+      // s.image_index is never written here: unused while chained, and it is
+      // what 'own' falls back to. 'smooth' proposes it as the meeting point.
+      if (sel.value === 'own') {
+        s.chain_from_prev = false;
+        prev.end_image_index = null;
+      } else if (sel.value === 'cont') {
+        s.chain_from_prev = true;
+        prev.end_image_index = null;  // otherwise this would read back as 'smooth'
+      } else {
+        s.chain_from_prev = true;
+        prev.end_image_index ??= s.image_index;
+      }
+      opts.onStructureChange();
+    });
+    controls.appendChild(label);
+    controls.appendChild(sel);
+  }
+
+  /**
+   * "Koniec:" picker for scene i. When scene i+1 is a smooth transition its
+   * card owns this value ("Przez zdjecie:"), so here it is only shown — two
+   * editable pickers for one field is what made the old checkboxes confusing.
    */
   function renderEndFrameControls(controls, scenes, i, opts) {
     const s = scenes[i];
     const next = scenes[i + 1];
     const hasEnd = s.end_image_index != null;
+
+    if (next && startModeOf(scenes, i + 1) === 'smooth') {
+      const hint = document.createElement('span');
+      hint.className = 'scene-chain-hint';
+      hint.textContent = `koniec: zdjecie #${s.end_image_index + 1} → plynnie w scene ${i + 2}`;
+      controls.appendChild(hint);
+      return;
+    }
 
     const endLabel = document.createElement('label');
     endLabel.textContent = 'Koniec:';
@@ -686,35 +749,11 @@
       if (hasEnd) endSel.classList.add('invalid');
     }
     endSel.addEventListener('change', () => {
-      // The next scene's image_index is not touched: its thumbnail derives from
-      // this end frame (chainOriginImage), and its own image must survive.
       s.end_image_index = endSel.value === '' ? null : parseInt(endSel.value);
       opts.onStructureChange();
     });
     controls.appendChild(endLabel);
     controls.appendChild(endSel);
-
-    if (!next || !opts.endFrame) return;
-
-    const smooth = document.createElement('label');
-    smooth.className = 'scene-chain';
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.checked = hasEnd && next.chain_from_prev;
-    cb.addEventListener('change', () => {
-      if (cb.checked) {
-        s.end_image_index ??= next.image_index;
-        next.chain_from_prev = true;
-      } else {
-        s.end_image_index = null;
-        next.chain_from_prev = false;
-      }
-      opts.onStructureChange();
-    });
-    smooth.title = `Scena ${i + 1} konczy sie dokladnie na zdjeciu sceny ${i + 2}, a scena ${i + 2} startuje z jej ostatniej klatki`;
-    smooth.appendChild(cb);
-    smooth.appendChild(document.createTextNode(` Plynne przejscie do sceny ${i + 2}`));
-    controls.appendChild(smooth);
   }
 
   btnAddScene.addEventListener('click', () => {

@@ -29,6 +29,15 @@
   wstecz przez łańcuch. Skrót „Płynne przejście” jest włączony, gdy scena ma
   klatkę końcową, a następna jest kontynuacją — bez warunku równości zdjęć, który
   opierał się właśnie na tym nadpisywaniu
+- **Jedna lista „Start:” zamiast dwóch checkboxów.** „Kontynuuj poprzednią” (na
+  scenie N+1) i „Płynne przejście do sceny N+1” (na scenie N) zmieniały te same
+  pola z dwóch kart i było niejasne, czym się różnią. Teraz każda scena poza
+  pierwszą ma „Start:” = *własne zdjęcie* / *kontynuacja ruchu* / *płynne
+  przejście*; tryb jest wyliczany (`startModeOf`) z `chain_from_prev` i
+  `end_image_index` poprzedniej sceny, bez nowego pola. Przy płynnym przejściu
+  wybór „Przez zdjęcie:” ustawia punkt styku (klatkę końcową poprzedniej
+  sceny), a karta poprzedniej sceny tylko go pokazuje — jedno edytowalne pole
+  zamiast dwóch. Dla Wana opcja jest wyłączona z dopiskiem „(Kling/Veo)”
 
 ## [0.9.0] — 2026-11-22 — Klatka końcowa sceny i płynne przejście (roadmap 5.4)
 
